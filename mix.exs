@@ -93,7 +93,7 @@ defmodule BB.Servo.Feetech.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:bb, bb_dep("~> 0.30")},
+      {:bb, bb_dep("~> 0.36")},
       {:feetech, feetech_dep("~> 0.4")},
 
       # dev/test
