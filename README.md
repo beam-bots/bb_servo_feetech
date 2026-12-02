@@ -43,7 +43,20 @@ Currently supports the following servo families via USB-to-TTL adapters:
 
 ## Installation
 
-Add `bb_servo_feetech` to your list of dependencies in `mix.exs`:
+Install with [Igniter](https://hexdocs.pm/igniter):
+
+```bash
+mix igniter.install bb_servo_feetech
+```
+
+This adds the dependency and formatter configuration, and adds a `:feetech`
+controller and a `:feetech_bridge` parameter bridge to your robot. The
+controller takes its serial device and baud rate from a `[:config, :feetech]`
+parameter group. The installer writes the device to `config/runtime.exs`, where
+the `FEETECH_DEVICE` environment variable overrides it; pass `--device` if your
+adapter isn't `/dev/ttyUSB0`. It also prints an example joint.
+
+Or add `bb_servo_feetech` to your list of dependencies in `mix.exs` by hand:
 
 ```elixir
 def deps do
@@ -57,26 +70,19 @@ end
 
 - USB-to-TTL serial adapter compatible with Feetech servos
 - Feetech STS/SCS series servos
-- BB framework (`~> 0.25`)
+- BB framework (`~> 0.36`)
 
 ## Usage
 
-Define a controller and joints with servo actuators in your robot DSL:
+The installer adds the `controllers` and `parameters` sections. Add joints with
+servo actuators to the topology:
 
 ```elixir
-defmodule MyRobot do
+defmodule MyRobot.Robot do
   use BB
 
-  controllers do
-    controller :feetech, {BB.Servo.Feetech.Controller,
-      port: "/dev/ttyUSB0",
-      baud_rate: 1_000_000,
-      control_table: Feetech.ControlTable.STS3215
-    }
-  end
-
   topology do
-    link :base do
+    link :base_link do
       joint :shoulder do
         type :revolute
 
@@ -107,7 +113,38 @@ defmodule MyRobot do
       end
     end
   end
+
+  controllers do
+    controller :feetech,
+               {BB.Servo.Feetech.Controller,
+                port: param([:config, :feetech, :device]),
+                baud_rate: param([:config, :feetech, :baud_rate]),
+                control_table: Feetech.ControlTable.STS3215}
+  end
+
+  parameters do
+    bridge :feetech_bridge, {BB.Servo.Feetech.Bridge, controller: :feetech}
+
+    group :config do
+      group :feetech do
+        param :device, type: :string, doc: "Serial device connected to the Feetech servo bus"
+
+        param :baud_rate,
+          type: :integer,
+          default: 1_000_000,
+          doc: "Communications speed for the serial port"
+      end
+    end
+  end
 end
+```
+
+To use a different serial device, set `FEETECH_DEVICE` when you start the
+application, or change the fallback in `config/runtime.exs`:
+
+```elixir
+config :my_robot, MyRobot.Robot,
+  params: [config: [feetech: [device: System.get_env("FEETECH_DEVICE", "/dev/ttyACM0")]]]
 ```
 
 The actuator automatically derives its configuration from the joint limits - no
@@ -122,7 +159,7 @@ Use the `BB.Actuator` module to send commands to servos. Arm the robot first —
 commands to a disarmed robot are refused before they reach the driver:
 
 ```elixir
-{:ok, cmd} = MyRobot.arm()
+{:ok, cmd} = MyRobot.Robot.arm()
 {:ok, :armed, _} = BB.Command.await(cmd)
 ```
 
@@ -140,13 +177,13 @@ to the actuator by a call, so the caller finds out whether the servo took it:
 
 ```elixir
 # By name
-:ok = BB.Actuator.set_position(MyRobot, :shoulder_servo, 0.5)
+:ok = BB.Actuator.set_position(MyRobot.Robot, :shoulder_servo, 0.5)
 
 # Or by full path
-:ok = BB.Actuator.set_position(MyRobot, [:base, :shoulder, :shoulder_servo], 0.5)
+:ok = BB.Actuator.set_position(MyRobot.Robot, [:base_link, :shoulder, :shoulder_servo], 0.5)
 
 # With options
-case BB.Actuator.set_position(MyRobot, :shoulder_servo, 0.5, timeout: 1000) do
+case BB.Actuator.set_position(MyRobot.Robot, :shoulder_servo, 0.5, timeout: 1000) do
   :ok -> :ok
   {:error, reason} -> handle_error(reason)
 end
@@ -163,7 +200,7 @@ but it always returns `:ok` — a refusal reaches only the log and the
 `[:bb, :actuator, :rejected]` telemetry event:
 
 ```elixir
-BB.Actuator.set_position(MyRobot, :shoulder_servo, 0.5, delivery: :direct)
+BB.Actuator.set_position(MyRobot.Robot, :shoulder_servo, 0.5, delivery: :direct)
 ```
 
 ### Stopping, Holding, and Other Modes
@@ -178,17 +215,17 @@ refused with `BB.Error.State.UnsupportedCommand` before it reaches the driver.
 
 ```elixir
 # Go passive — the joint can be backdriven by hand, and will sag under load
-BB.Actuator.stop(MyRobot, :shoulder_servo)
+BB.Actuator.stop(MyRobot.Robot, :shoulder_servo)
 
 # Back under power, holding wherever it came to rest
-BB.Actuator.hold(MyRobot, :shoulder_servo)
+BB.Actuator.hold(MyRobot.Robot, :shoulder_servo)
 
 # Only in an actuator configured `mode: :velocity`
-BB.Actuator.set_velocity(MyRobot, :wheel_servo, 2.0, duration: 500)
+BB.Actuator.set_velocity(MyRobot.Robot, :wheel_servo, 2.0, duration: 500)
 ```
 
 `stop/3` is not the safety path: it leaves the robot armed and commandable.
-Making the hardware safe is `MyRobot.disarm()`, which is robot-wide.
+Making the hardware safe is `MyRobot.Robot.disarm()`, which is robot-wide.
 
 A joint left passive by a `Stop` comes back under power on the next motion
 command, at the position it came to rest rather than the goal it was chasing
@@ -201,8 +238,8 @@ which caps what a move may draw:
 
 ```elixir
 # Cap the gripper at 0.4 Nm, then close it — it squeezes to the limit
-BB.Actuator.set_effort(MyRobot, :gripper_servo, 0.4)
-BB.Actuator.set_position(MyRobot, :gripper_servo, 0.0)
+BB.Actuator.set_effort(MyRobot.Robot, :gripper_servo, 0.4)
+BB.Actuator.set_position(MyRobot.Robot, :gripper_servo, 0.0)
 ```
 
 Setting an effort on its own moves nothing. The newton-metre figure is scaled
@@ -285,7 +322,7 @@ knows.
 Subscribe to position updates:
 
 ```elixir
-BB.subscribe(MyRobot, [:sensor, :feetech, :shoulder])
+BB.subscribe(MyRobot.Robot, [:sensor, :feetech, :shoulder])
 ```
 
 ### Status Monitoring
@@ -303,31 +340,24 @@ Hardware errors are also reported to the safety system.
 Subscribe to status updates:
 
 ```elixir
-BB.subscribe(MyRobot, [:sensor, :feetech, :servo_status])
+BB.subscribe(MyRobot.Robot, [:sensor, :feetech, :servo_status])
 ```
 
 ### Parameter Bridge
 
 `BB.Servo.Feetech.Bridge` exposes servo configuration through the BB parameter
 system. Parameters are identified by strings in the format `"servo_id:param_name"`.
+The installer adds one named `:feetech_bridge`:
 
 ```elixir
-defmodule MyRobot do
-  use BB
-
-  parameters do
-    bridge :feetech, {BB.Servo.Feetech.Bridge, controller: :feetech}
-  end
-end
-
 # Read parameter
-{:ok, 50} = BB.Parameter.get_remote(MyRobot, :feetech, "1:position_p_gain")
+{:ok, 50} = BB.Parameter.get_remote(MyRobot.Robot, :feetech_bridge, "1:position_p_gain")
 
 # Write parameter (control params)
-:ok = BB.Parameter.set_remote(MyRobot, :feetech, "1:position_p_gain", 100)
+:ok = BB.Parameter.set_remote(MyRobot.Robot, :feetech_bridge, "1:position_p_gain", 100)
 
 # List all parameters
-{:ok, params} = BB.Parameter.list_remote(MyRobot, :feetech)
+{:ok, params} = BB.Parameter.list_remote(MyRobot.Robot, :feetech_bridge)
 ```
 
 Parameter categories:

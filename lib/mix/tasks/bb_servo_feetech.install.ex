@@ -168,13 +168,23 @@ if Code.ensure_loaded?(Igniter) do
       """
       bb_servo_feetech: add servo actuators to your joints. Example:
 
-          joint :shoulder, type: :revolute do
-            limit lower: ~u(-90 degree), upper: ~u(90 degree), velocity: ~u(60 degree_per_second)
+          joint :shoulder do
+            type :revolute
 
-            actuator :servo, {BB.Servo.Feetech.Actuator,
-              servo_id: 1,
-              controller: :#{controller_name}}
+            limit lower: ~u(-90 degree),
+                  upper: ~u(90 degree),
+                  effort: ~u(1 newton_meter),
+                  velocity: ~u(60 degree_per_second)
+
+            actuator :shoulder_servo,
+                     {BB.Servo.Feetech.Actuator, servo_id: 1, controller: :#{controller_name}}
+
+            link :upper_arm do
+            end
           end
+
+      Component names are unique robot-wide, so give each joint's servo its own
+      name and each servo on the bus its own `servo_id`.
       """
     end
   end
