@@ -11,6 +11,15 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.7.3](https://github.com/beam-bots/bb_servo_pca9685/compare/v0.7.2...v0.7.3) (2026-12-02)
+
+
+
+
+### Bug Fixes:
+
+* make the installer's example joint compile, and require `bb` `~> 0.36` (#169) by James Harton
+
 ## [v0.7.2](https://github.com/beam-bots/bb_servo_pca9685/compare/v0.7.1...v0.7.2) (2026-09-23)
 
 
