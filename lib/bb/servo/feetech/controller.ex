@@ -81,8 +81,9 @@ defmodule BB.Servo.Feetech.Controller do
 
   ## Safety
 
-  This controller is the one component on the bus that registers with
-  `BB.Safety`; the actuators' `disarm/1` is a no-op. When the robot is disarmed,
+  This controller is what makes the bus safe. The actuators register a
+  `disarm/1` that does nothing, because `bb` won't arm a robot with an
+  unregistered one. When the robot is disarmed,
   or after a crash or topology failure, `disarm/1` runs with the options this
   controller registered and none of its state, because this process may be gone.
 

@@ -59,10 +59,12 @@ Bridge (GenServer) --reads/writes--> Controller --reads/writes--> Servo register
   and torque management. Multiple actuators share one controller. Implements the `BB.Controller`
   behaviour, including its `disarm/1` safety callback.
 
-  The controller is the only component that registers with `BB.Safety` (the actuator's
-  `disarm/1` is a no-op and never registered), and `disarm/1` must work after the controller
-  has died. It registers the bus options (`:port`, `:baud_rate`, `:control_table`), its
-  `Feetech` pid and the servo IDs, and registers again each time an actuator registers — which
+  The controller is the only component whose `disarm/1` touches the bus. The actuator's
+  `disarm/1` is a no-op, but it still registers one, because `bb` refuses to arm while any
+  running component's `disarm/1` is unregistered. The controller's `disarm/1` must work
+  after the controller has died. It registers the bus options (`:port`, `:baud_rate`,
+  `:control_table`), its `Feetech` pid and the servo IDs, and registers again each time an
+  actuator registers — which
   relies on `bb` replacing a registration under the same path rather than accumulating them.
   `disarm/1` broadcasts torque-off, then makes acknowledged per-servo `torque_enable`/`lock`
   writes, through the controller's driver if it is alive and otherwise through a port it opens
@@ -145,7 +147,7 @@ The library uses BB's:
 - `BB.Actuator` behaviour for actuator lifecycle
 - `BB.Bridge` behaviour for parameter bridge
 - `BB.Message` for typed message payloads
-- `BB.Safety` API to register the controller and report hardware errors
+- `BB.Safety` API to register the controller and actuators, and report hardware errors
 - `BB.publish`/`BB.subscribe` for hierarchical PubSub by path
 - `BB.Process.call`/`BB.Process.cast` to communicate with sibling processes via the robot registry
 - `Spark.Options` for configuration validation

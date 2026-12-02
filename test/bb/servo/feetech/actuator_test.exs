@@ -25,6 +25,7 @@ defmodule BB.Servo.Feetech.ActuatorTest do
     on_exit(fn -> Process.exit(controller, :kill) end)
 
     stub(BB.Process, :whereis, fn _robot, _name -> controller end)
+    stub(BB.Safety, :register, fn _module, _opts -> :ok end)
 
     %{controller: controller}
   end
@@ -72,6 +73,27 @@ defmodule BB.Servo.Feetech.ActuatorTest do
       end)
 
       %{servo_table: servo_table}
+    end
+
+    test "registers its disarm/1 with BB.Safety at its own path" do
+      test_pid = self()
+
+      expect(BB.Safety, :register, fn Actuator, registration ->
+        send(test_pid, {:registered, registration})
+        :ok
+      end)
+
+      opts = [
+        bb: %{robot: TestRobot, path: [:shoulder, :servo]},
+        servo_id: 1,
+        controller: :feetech,
+        motor_profile: motor_profile()
+      ]
+
+      assert {:ok, _state} = Actuator.init(opts)
+      assert_received {:registered, registration}
+      assert registration[:robot] == TestRobot
+      assert registration[:path] == [:shoulder, :servo]
     end
 
     test "initialises with a complete motor profile", %{servo_table: servo_table} do
