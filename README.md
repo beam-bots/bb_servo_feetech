@@ -408,8 +408,17 @@ For a joint with limits `-90 degrees` to `+90 degrees`:
 The controller implements `BB.Safety`:
 
 - **On arm** - Torque is enabled on all registered servos
-- **On disarm** - Torque is disabled (or held, if configured)
-- **On crash** - Torque is disabled without requiring GenServer state
+- **On disarm** - Torque is disabled (or held, if configured): a broadcast to the
+  whole bus, then an acknowledged write to each registered servo. The robot is
+  only reported disarmed once every registered servo has acknowledged.
+- **On crash** - The same writes, without the controller process. If the
+  controller's serial connection died with it, `disarm/1` reopens the port from
+  the controller's `port`, `baud_rate` and `control_table` options.
+
+A disarm that can't confirm every servo — one doesn't answer, the port won't
+open, or the controller had no servos registered yet (for instance, just after it
+restarted) — leaves the robot in `:error`. See "Safety" in
+`BB.Servo.Feetech.Controller` for the details and limits.
 
 Hardware errors detected during status polling are reported to the safety
 system and may trigger disarm depending on your safety configuration.

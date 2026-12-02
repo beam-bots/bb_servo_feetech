@@ -81,20 +81,49 @@ defmodule BB.Servo.Feetech.Controller do
 
   ## Safety
 
-  This controller implements the `BB.Controller` behaviour's `disarm/1` safety
-  callback. When the robot is disarmed or crashes, torque is disabled on all known
-  servo IDs using acknowledged per-servo writes, so `disarm/1` only reports `:ok`
-  once the bus has confirmed every servo is safe; any failed or undeliverable
-  write returns `{:error, reason}` and drives the robot into the `:error` state.
+  This controller is the one component on the bus that registers with
+  `BB.Safety`; the actuators' `disarm/1` is a no-op. When the robot is disarmed,
+  or after a crash or topology failure, `disarm/1` runs with the options this
+  controller registered and none of its state, because this process may be gone.
 
-  The handler is registered once, at init, and asks this process for its servo
-  list when it runs. Actuators register with the controller as they start, so a
-  list captured at registration time would be a prefix of the real one, and a
-  disarm landing during startup or a topology restart would write to that prefix
-  and still report success. A disarm that can't reach the controller, or reaches
-  one with no servos registered yet, is an error rather than an empty success:
-  both mean "I don't know what I'm responsible for", which the safety controller
-  needs to hear so the robot stays in `:error`.
+  With the default `disarm_action: :disable_torque` it:
+
+  1. Broadcasts torque-disable to every servo on the bus. Servos don't answer a
+     broadcast, so this confirms nothing, but it reaches servos the controller
+     can't name.
+  2. Disables torque on each registered servo with an acknowledged write, then
+     clears its `lock` register the same way.
+
+  It reports `:ok` only once every registered servo has acknowledged. A servo
+  that doesn't answer returns a `BB.Error.Hardware.BusError`, and a controller
+  that hadn't registered any servos returns a `BB.Error.Safety.DisarmFailed` —
+  "I don't know what I'm responsible for" — after the broadcast has gone out.
+  Either sends the robot to `:error`.
+
+  The writes go through this controller's `Feetech` driver while it is running,
+  since it holds the serial port. If the driver has gone — this controller
+  crashed, or was shut down by a failing topology — `disarm/1` opens the port
+  itself from the registered `:port`, `:baud_rate` and `:control_table`, sends
+  the same writes, and closes it again. The dead driver's lock on the port is
+  released a moment after the process exits, so an open refused with `:eagain`
+  is retried for up to half a second; any other failure to open is a
+  `BB.Error.Hardware.BusError`.
+
+  The registered servo list is kept current by registering again whenever an
+  actuator registers with this controller, which replaces the previous
+  registration under the same path.
+
+  What it can't do:
+
+  - **Confirm a servo it can't name.** After this controller restarts, its new
+    registration starts with no servos until the actuators re-register, so a
+    disarm in that window broadcasts and then reports an error.
+  - **Get past a driver that is alive but stuck.** `Feetech` calls have no
+    timeout of their own beyond `GenServer.call/2`'s five seconds, which is the
+    safety controller's whole budget, and the stuck driver still holds the
+    port. The callback is killed on timeout and the robot goes to `:error`.
+  - **Recover a port that is gone.** An unplugged adapter or a powered-down bus
+    fails to open, and the robot goes to `:error`.
   """
   use BB.Controller,
     options_schema: [
@@ -130,6 +159,7 @@ defmodule BB.Servo.Feetech.Controller do
       ]
     ]
 
+  require Feetech.Instruction
   require Logger
 
   alias BB.Diagnostic
@@ -158,15 +188,23 @@ defmodule BB.Servo.Feetech.Controller do
   @voltage_low_threshold 5.5
   @voltage_high_threshold 8.0
 
-  @disarm_servo_list_timeout_ms 1_000
+  @broadcast_id Feetech.Instruction.broadcast_id()
+
+  # How long a reopen waits for the dead driver's port lock — see
+  # `with_reopened_bus/2`. Well inside `BB.Safety`'s five-second budget, which
+  # the writes that follow need too.
+  @port_release_attempts 25
+  @port_release_interval_ms 20
 
   @doc """
   Handle disarm based on the configured `disarm_action`.
 
-  Called by `BB.Safety.Controller` when the robot is disarmed or crashes.
-  By default, disables torque on every servo the controller currently knows
-  about, read from the controller as the callback runs rather than captured when
-  the handler registered.
+  Called by `BB.Safety.Controller` when the robot is disarmed or crashes,
+  without this process — which may be gone. By default, broadcasts
+  torque-disable to the whole bus, then disables torque on each registered
+  servo with an acknowledged write. It uses the controller's bus driver if that
+  is still running, and otherwise opens the serial port itself from the
+  registered options. See "Safety" in the module documentation.
   """
   @impl BB.Controller
   def disarm(opts) do
@@ -177,40 +215,108 @@ defmodule BB.Servo.Feetech.Controller do
   defp do_disarm(:hold, _opts), do: :ok
 
   defp do_disarm(:disable_torque, opts) do
-    feetech = Keyword.fetch!(opts, :feetech)
+    disable_torque(Keyword.fetch!(opts, :feetech), opts)
+  catch
+    :exit, _driver_gone -> with_reopened_bus(opts, &disable_torque(&1, opts))
+  end
 
-    try do
-      with {:ok, servo_ids} <- live_servo_ids(opts),
-           :ok <- write_all(feetech, servo_ids, :torque_enable, 0) do
-        write_all(feetech, servo_ids, :lock, 0)
-      end
-    catch
-      :exit, reason -> {:error, {:exit, reason}}
+  defp disable_torque(feetech, opts) do
+    servo_ids = Keyword.fetch!(opts, :servo_ids)
+    port = opts |> Keyword.fetch!(:bus) |> Keyword.fetch!(:port)
+
+    with :ok <- broadcast_torque_off(feetech, port),
+         :ok <- require_servos(servo_ids, opts),
+         :ok <- write_all(feetech, port, servo_ids, :torque_enable, 0) do
+      write_all(feetech, port, servo_ids, :lock, 0)
     end
   end
 
-  # `BB.Safety.Controller` runs disarm callbacks in a task of their own with a
-  # timeout, so calling back into the controller is safe — but it has to leave
-  # enough of that budget for the bus writes that follow.
-  defp live_servo_ids(opts) do
-    robot = Keyword.fetch!(opts, :robot)
-    name = Keyword.fetch!(opts, :name)
+  # Servos never answer a broadcast, so this can't confirm anything. It is
+  # here for the servos `servo_ids` can't name: one whose actuator hasn't
+  # registered with a restarted controller yet, or one the parameter bridge
+  # powered without an actuator at all.
+  defp broadcast_torque_off(feetech, port) do
+    case Feetech.write_raw(feetech, @broadcast_id, :torque_enable, 0, await_response: false) do
+      :ok ->
+        :ok
 
-    case BB.Process.call(robot, name, :list_servos, @disarm_servo_list_timeout_ms) do
-      {:ok, []} -> {:error, :no_servos_registered}
-      {:ok, servo_ids} -> {:ok, servo_ids}
-      other -> {:error, {:servo_list_unavailable, other}}
+      {:error, reason} ->
+        {:error, bus_error(port, @broadcast_id, {:write, :torque_enable}, reason)}
     end
   end
 
-  defp write_all(feetech, servo_ids, register, value) do
+  defp require_servos([], opts) do
+    {:error,
+     %BB.Error.Safety.DisarmFailed{
+       component_path: Keyword.fetch!(opts, :path),
+       reason: :no_servos_registered
+     }}
+  end
+
+  defp require_servos(_servo_ids, _opts), do: :ok
+
+  defp write_all(feetech, port, servo_ids, register, value) do
     Enum.reduce_while(servo_ids, :ok, fn id, :ok ->
       case Feetech.write_raw(feetech, id, register, value, await_response: true) do
         {:ok, _status} -> {:cont, :ok}
         :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, {:servo, id, register, reason}}}
+        {:error, reason} -> {:halt, {:error, bus_error(port, id, {:write, register}, reason)}}
       end
     end)
+  end
+
+  # The controller's driver died with it, and its port lock goes when the
+  # driver's port program exits — which can trail the process by a moment. A
+  # held lock is the only failure worth waiting out.
+  #
+  # `Feetech.start_link/1` links, so a driver that can't open the port exits
+  # this process as well as returning `{:error, reason}`. Trapping exits keeps
+  # the error, and the link stays so the driver dies with this callback if the
+  # safety controller kills it on timeout — leaving the port free for the
+  # controller's replacement.
+  defp with_reopened_bus(opts, disable_torque) do
+    trap_exit = Process.flag(:trap_exit, true)
+    bus = Keyword.fetch!(opts, :bus)
+
+    try do
+      with {:ok, feetech} <- open_bus(bus, @port_release_attempts) do
+        try do
+          disable_torque.(feetech)
+        catch
+          :exit, reason ->
+            {:error, bus_error(bus[:port], nil, :write, {:exit, reason})}
+        after
+          close_bus(feetech)
+        end
+      end
+    after
+      Process.flag(:trap_exit, trap_exit)
+    end
+  end
+
+  defp open_bus(bus, attempts_left) do
+    case Feetech.start_link(bus) do
+      {:ok, feetech} ->
+        {:ok, feetech}
+
+      {:error, :eagain} when attempts_left > 1 ->
+        Process.sleep(@port_release_interval_ms)
+        open_bus(bus, attempts_left - 1)
+
+      {:error, reason} ->
+        {:error, bus_error(bus[:port], nil, :open, reason)}
+    end
+  end
+
+  defp close_bus(feetech) do
+    Process.unlink(feetech)
+    Feetech.stop(feetech)
+  catch
+    :exit, _already_gone -> :ok
+  end
+
+  defp bus_error(port, address, operation, reason) do
+    %BB.Error.Hardware.BusError{bus: port, address: address, operation: operation, reason: reason}
   end
 
   @impl BB.Controller
@@ -228,12 +334,15 @@ defmodule BB.Servo.Feetech.Controller do
         0
       end
 
-    case start_feetech(opts) do
+    bus = bus_opts(opts)
+
+    case Feetech.start_link(bus) do
       {:ok, feetech} ->
         servo_table = :ets.new(:servo_state, [:set, :public])
 
         state = %{
           bb: bb,
+          bus: bus,
           feetech: feetech,
           control_table: control_table,
           name: List.last(bb.path),
@@ -247,16 +356,7 @@ defmodule BB.Servo.Feetech.Controller do
           last_status: %{}
         }
 
-        BB.Safety.register(__MODULE__,
-          robot: state.bb.robot,
-          path: state.bb.path,
-          opts: [
-            feetech: state.feetech,
-            robot: state.bb.robot,
-            name: state.name,
-            disarm_action: state.disarm_action
-          ]
-        )
+        register_safety(state)
 
         BB.subscribe(state.bb.robot, [:state_machine])
 
@@ -269,11 +369,30 @@ defmodule BB.Servo.Feetech.Controller do
     end
   end
 
-  defp start_feetech(opts) do
-    Feetech.start_link(
+  defp bus_opts(opts) do
+    [
       port: Keyword.fetch!(opts, :port),
       baud_rate: Keyword.get(opts, :baud_rate, 1_000_000),
       control_table: Keyword.get(opts, :control_table, Feetech.ControlTable.STS3215)
+    ]
+  end
+
+  # Everything `disarm/1` needs to make the bus safe once this process has gone:
+  # how to reopen the port, and which servos to confirm. Registering again under
+  # the same path replaces the last registration, so this runs whenever
+  # `servo_ids` grows and a disarm never sees a list shorter than the one this
+  # process holds.
+  defp register_safety(state) do
+    BB.Safety.register(__MODULE__,
+      robot: state.bb.robot,
+      path: state.bb.path,
+      opts: [
+        bus: state.bus,
+        feetech: state.feetech,
+        servo_ids: state.servo_ids,
+        path: state.bb.path,
+        disarm_action: state.disarm_action
+      ]
     )
   end
 
@@ -384,8 +503,10 @@ defmodule BB.Servo.Feetech.Controller do
 
   defp track_servo_id(state, servo_id) do
     servo_ids = [servo_id | state.servo_ids] |> Enum.sort() |> Enum.uniq()
+    state = %{state | servo_ids: servo_ids}
 
-    %{state | servo_ids: servo_ids}
+    register_safety(state)
+    state
   end
 
   defp insert_servo_row(state, servo_id, actuator_path, position_deadband) do

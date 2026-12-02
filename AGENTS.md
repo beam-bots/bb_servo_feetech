@@ -59,6 +59,18 @@ Bridge (GenServer) --reads/writes--> Controller --reads/writes--> Servo register
   and torque management. Multiple actuators share one controller. Implements the `BB.Controller`
   behaviour, including its `disarm/1` safety callback.
 
+  The controller is the only component that registers with `BB.Safety` (the actuator's
+  `disarm/1` is a no-op and never registered), and `disarm/1` must work after the controller
+  has died. It registers the bus options (`:port`, `:baud_rate`, `:control_table`), its
+  `Feetech` pid and the servo IDs, and registers again each time an actuator registers — which
+  relies on `bb` replacing a registration under the same path rather than accumulating them.
+  `disarm/1` broadcasts torque-off, then makes acknowledged per-servo `torque_enable`/`lock`
+  writes, through the controller's driver if it is alive and otherwise through a port it opens
+  itself (retrying `:eagain` briefly while the dead driver's `flock` is released). The open
+  traps exits because `Feetech.start_link/1` links and a failed open would otherwise kill the
+  safety controller's task. Failures are `BB.Error.Hardware.BusError` or
+  `BB.Error.Safety.DisarmFailed`.
+
   Every write to `torque_enable` goes through the controller, so it caches each servo's torque
   state in the ETS row. That lets an actuator tell whether its goal will be acted on without a
   bus round trip. `{:resume_servo, id, writes}` is the ordered way back under power: the goals

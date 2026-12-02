@@ -264,10 +264,11 @@ defmodule BB.Servo.Feetech.Actuator do
   @doc """
   Safety disarm callback.
 
-  Returns :ok because torque management is handled by the controller.
-  The controller receives all registered servo IDs and disables torque
-  for all of them in a single sync_write operation, which is more
-  efficient for bus-based protocols.
+  Returns `:ok` without touching the bus, and is never registered with
+  `BB.Safety`. The controller owns the serial port and disarms every servo on
+  it — including when the controller process itself has died — so a second
+  handler per actuator would only contend with it for the port. See "Safety" in
+  `BB.Servo.Feetech.Controller`.
   """
   @impl BB.Actuator
   def disarm(_opts), do: :ok

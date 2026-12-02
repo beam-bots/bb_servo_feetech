@@ -13,70 +13,181 @@ defmodule BB.Servo.Feetech.ControllerTest do
   setup :verify_on_exit!
 
   describe "disarm/1" do
-    test "disables torque and lock on every servo the controller currently knows" do
-      feetech_pid = self()
+    test "disables torque through the running bus: a broadcast, then each registered servo acknowledged" do
+      bus = self()
+      record_writes(bus)
+      Feetech |> reject(:start_link, 1)
+
+      assert :ok = Controller.disarm(disarm_opts(feetech: bus, servo_ids: [1, 2]))
+
+      assert written() == [
+               {bus, 254, :torque_enable, 0, false},
+               {bus, 1, :torque_enable, 0, true},
+               {bus, 2, :torque_enable, 0, true},
+               {bus, 1, :lock, 0, true},
+               {bus, 2, :lock, 0, true}
+             ]
+    end
+
+    test "with the controller's bus gone, reopens the port from the registered opts and disables torque" do
+      fresh_bus = start_fresh_bus()
+
+      Feetech
+      |> expect(:start_link, fn opts ->
+        assert opts == [port: "/dev/ttyUSB0", baud_rate: 500_000, control_table: @control_table]
+        {:ok, fresh_bus}
+      end)
+
+      assert :ok =
+               Controller.disarm(
+                 disarm_opts(
+                   feetech: dead_process(),
+                   servo_ids: [1, 2, 3],
+                   bus: [port: "/dev/ttyUSB0", baud_rate: 500_000, control_table: @control_table]
+                 )
+               )
+
+      assert written() == [
+               {fresh_bus, 254, :torque_enable, 0, false},
+               {fresh_bus, 1, :torque_enable, 0, true},
+               {fresh_bus, 2, :torque_enable, 0, true},
+               {fresh_bus, 3, :torque_enable, 0, true},
+               {fresh_bus, 1, :lock, 0, true},
+               {fresh_bus, 2, :lock, 0, true},
+               {fresh_bus, 3, :lock, 0, true}
+             ]
+
+      assert_received {:stopped, ^fresh_bus}
+    end
+
+    test "reopens the port when the bus dies part-way through" do
+      dying_bus = self()
+      fresh_bus = start_fresh_bus()
       test_pid = self()
 
-      stub_live_servo_ids([1, 2, 3])
+      Feetech
+      |> stub(:write_raw, fn
+        ^dying_bus, 254, :torque_enable, 0, _opts ->
+          :ok
+
+        ^dying_bus, _id, _register, _value, _opts ->
+          exit({:noproc, {GenServer, :call, []}})
+
+        ^fresh_bus, id, register, value, opts ->
+          send(test_pid, {:wrote, fresh_bus, id, register, value, opts[:await_response] == true})
+          acknowledge(opts)
+      end)
+      |> expect(:start_link, fn _opts -> {:ok, fresh_bus} end)
+
+      assert :ok = Controller.disarm(disarm_opts(feetech: dying_bus, servo_ids: [1]))
+
+      assert written() == [
+               {fresh_bus, 254, :torque_enable, 0, false},
+               {fresh_bus, 1, :torque_enable, 0, true},
+               {fresh_bus, 1, :lock, 0, true}
+             ]
+    end
+
+    test "waits for the dead bus to release the port" do
+      fresh_bus = start_fresh_bus()
 
       Feetech
-      |> expect(:write_raw, 6, fn ^feetech_pid, id, register, 0, opts ->
-        assert Keyword.fetch!(opts, :await_response)
-        send(test_pid, {:wrote, id, register})
-        {:ok, %{}}
+      |> expect(:start_link, fn _opts -> {:error, :eagain} end)
+      |> expect(:start_link, fn _opts -> {:ok, fresh_bus} end)
+
+      assert :ok = Controller.disarm(disarm_opts(feetech: dead_process(), servo_ids: [1]))
+      assert {fresh_bus, 1, :torque_enable, 0, true} in written()
+    end
+
+    test "returns a bus error when the port stays locked" do
+      Feetech |> stub(:start_link, fn _opts -> {:error, :eagain} end)
+
+      assert {:error,
+              %BB.Error.Hardware.BusError{
+                bus: "/dev/ttyUSB0",
+                operation: :open,
+                reason: :eagain
+              }} = Controller.disarm(disarm_opts(feetech: dead_process()))
+    end
+
+    test "returns a bus error when the port can't be opened, without retrying" do
+      Feetech |> expect(:start_link, 1, fn _opts -> {:error, :enoent} end)
+
+      assert {:error, %BB.Error.Hardware.BusError{operation: :open, reason: :enoent}} =
+               Controller.disarm(disarm_opts(feetech: dead_process()))
+    end
+
+    test "survives a driver that exits through its link when the port won't open" do
+      Feetech
+      |> expect(:start_link, fn _opts ->
+        driver = spawn_link(fn -> exit(:enoent) end)
+        assert_receive {:EXIT, ^driver, :enoent}
+        {:error, :enoent}
       end)
 
-      assert :ok = Controller.disarm(disarm_opts(feetech: feetech_pid))
+      assert {:error, %BB.Error.Hardware.BusError{operation: :open}} =
+               Controller.disarm(disarm_opts(feetech: dead_process()))
 
-      for id <- [1, 2, 3], register <- [:torque_enable, :lock] do
-        assert_received {:wrote, ^id, ^register}
-      end
+      assert Process.info(self(), :trap_exit) == {:trap_exit, false}
     end
 
-    test "returns an error when no servos are registered yet" do
-      stub_live_servo_ids([])
+    test "closes the reopened port when a servo doesn't acknowledge" do
+      fresh_bus = start_fresh_bus()
 
-      Feetech |> reject(:write_raw, 5)
+      Feetech
+      |> expect(:start_link, fn _opts -> {:ok, fresh_bus} end)
+      |> stub(:write_raw, fn
+        ^fresh_bus, 2, :torque_enable, 0, _opts ->
+          {:error, :no_response}
 
-      assert {:error, :no_servos_registered} = Controller.disarm(disarm_opts())
+        ^fresh_bus, _id, _register, _value, opts ->
+          acknowledge(opts)
+
+        server, id, register, value, opts ->
+          Mimic.call_original(Feetech, :write_raw, [server, id, register, value, opts])
+      end)
+
+      assert {:error,
+              %BB.Error.Hardware.BusError{
+                bus: "/dev/ttyUSB0",
+                address: 2,
+                operation: {:write, :torque_enable},
+                reason: :no_response
+              }} = Controller.disarm(disarm_opts(feetech: dead_process(), servo_ids: [1, 2]))
+
+      assert_received {:stopped, ^fresh_bus}
     end
 
-    test "returns an error when the controller is unreachable" do
-      start_supervised!({Registry, keys: :unique, name: BB.Process.registry_name(TestRobot)})
+    test "returns a bus error when a servo on the running bus doesn't acknowledge" do
+      bus = self()
 
-      Feetech |> reject(:write_raw, 5)
+      Feetech
+      |> stub(:write_raw, fn
+        ^bus, 2, :torque_enable, 0, _opts -> {:error, :no_response}
+        ^bus, _id, _register, _value, opts -> acknowledge(opts)
+      end)
 
-      assert {:error, {:exit, _reason}} = Controller.disarm(disarm_opts())
+      assert {:error, %BB.Error.Hardware.BusError{address: 2, reason: :no_response}} =
+               Controller.disarm(disarm_opts(feetech: bus, servo_ids: [1, 2]))
     end
 
-    test "returns :ok with :hold action without asking for the servo list" do
-      BB.Process |> reject(:call, 4)
-      Feetech |> reject(:write_raw, 5)
+    test "broadcasts, then reports an error, when no servos are registered yet" do
+      bus = self()
+      record_writes(bus)
+
+      assert {:error,
+              %BB.Error.Safety.DisarmFailed{
+                component_path: [:feetech],
+                reason: :no_servos_registered
+              }} = Controller.disarm(disarm_opts(feetech: bus, servo_ids: []))
+
+      assert written() == [{bus, 254, :torque_enable, 0, false}]
+    end
+
+    test "returns :ok with :hold action without touching the bus" do
+      Feetech |> reject(:write_raw, 5) |> reject(:start_link, 1)
 
       assert :ok = Controller.disarm(disarm_opts(disarm_action: :hold))
-    end
-
-    test "returns an error when a torque-disable write is rejected" do
-      feetech_pid = self()
-
-      stub_live_servo_ids([1, 2])
-
-      Feetech
-      |> stub(:write_raw, fn ^feetech_pid, id, :torque_enable, 0, _opts ->
-        if id == 2, do: {:error, :timeout}, else: {:ok, %{}}
-      end)
-
-      assert {:error, {:servo, 2, :torque_enable, :timeout}} =
-               Controller.disarm(disarm_opts(feetech: feetech_pid))
-    end
-
-    test "returns an error when the feetech process is dead" do
-      {:ok, dead_pid} = Agent.start(fn -> :ok end)
-      Agent.stop(dead_pid)
-
-      stub_live_servo_ids([1, 2])
-
-      assert {:error, {:exit, _reason}} = Controller.disarm(disarm_opts(feetech: dead_pid))
     end
   end
 
@@ -155,17 +266,25 @@ defmodule BB.Servo.Feetech.ControllerTest do
         assert Keyword.get(opts, :robot) == TestRobot
         assert Keyword.get(opts, :path) == [:feetech]
 
-        disarm_opts = Keyword.get(opts, :opts)
-        assert disarm_opts[:feetech] == feetech_pid
-        assert disarm_opts[:robot] == TestRobot
-        assert disarm_opts[:name] == :feetech
-        assert disarm_opts[:disarm_action] == :disable_torque
+        assert Keyword.get(opts, :opts) == [
+                 bus: [
+                   port: "/dev/ttyUSB0",
+                   baud_rate: 500_000,
+                   control_table: @control_table
+                 ],
+                 feetech: feetech_pid,
+                 servo_ids: [],
+                 path: [:feetech],
+                 disarm_action: :disable_torque
+               ]
+
         :ok
       end)
 
       opts = [
         bb: %{robot: TestRobot, path: [:feetech]},
-        port: "/dev/ttyUSB0"
+        port: "/dev/ttyUSB0",
+        baud_rate: 500_000
       ]
 
       assert {:ok, state} = Controller.init(opts)
@@ -231,13 +350,29 @@ defmodule BB.Servo.Feetech.ControllerTest do
       assert torque_enabled == false
     end
 
-    test "does not re-register its safety handler", %{state: state} do
-      BB.Safety |> reject(:register, 2)
+    test "re-registers its safety handler with every servo it now drives", %{state: state} do
+      {:reply, {:ok, _}, state} =
+        Controller.handle_call(
+          {:register_servo, 2, [:elbow, :servo], 2},
+          {self(), make_ref()},
+          state
+        )
 
-      message = {:register_servo, 1, [:shoulder, :servo], 2}
+      BB.Safety
+      |> expect(:register, fn Controller, opts ->
+        assert opts[:robot] == TestRobot
+        assert opts[:path] == [:feetech]
+        assert opts[:opts][:servo_ids] == [1, 2]
+        assert opts[:opts][:bus] == state.bus
+        :ok
+      end)
 
       assert {:reply, {:ok, _table}, _state} =
-               Controller.handle_call(message, {self(), make_ref()}, state)
+               Controller.handle_call(
+                 {:register_servo, 1, [:shoulder, :servo], 2},
+                 {self(), make_ref()},
+                 state
+               )
     end
 
     test "refuses a servo ID another actuator already drives", %{state: state} do
@@ -714,6 +849,7 @@ defmodule BB.Servo.Feetech.ControllerTest do
 
     state = %{
       bb: bb,
+      bus: [port: "/dev/ttyUSB0", baud_rate: 1_000_000, control_table: @control_table],
       feetech: feetech_pid,
       control_table: @control_table,
       name: :feetech,
@@ -759,24 +895,68 @@ defmodule BB.Servo.Feetech.ControllerTest do
     %{state: state, servo_table: base.servo_table}
   end
 
-  defp disarm_opts(overrides \\ []) do
+  defp disarm_opts(overrides) do
     Keyword.merge(
       [
         feetech: self(),
-        robot: TestRobot,
-        name: :feetech,
+        bus: [port: "/dev/ttyUSB0", baud_rate: 1_000_000, control_table: @control_table],
+        servo_ids: [1],
+        path: [:feetech],
         disarm_action: :disable_torque
       ],
       overrides
     )
   end
 
-  defp stub_live_servo_ids(servo_ids) do
-    BB.Process
-    |> expect(:call, fn TestRobot, :feetech, :list_servos, timeout ->
-      assert is_integer(timeout)
-      {:ok, servo_ids}
+  # Writes to `bus` are recorded; any other server gets the real call, so a dead
+  # one exits the way `GenServer.call/3` does.
+  defp record_writes(bus) do
+    test_pid = self()
+
+    Feetech
+    |> stub(:write_raw, fn
+      ^bus, id, register, value, opts ->
+        send(test_pid, {:wrote, bus, id, register, value, opts[:await_response] == true})
+        acknowledge(opts)
+
+      server, id, register, value, opts ->
+        Mimic.call_original(Feetech, :write_raw, [server, id, register, value, opts])
     end)
+  end
+
+  defp acknowledge(opts), do: if(opts[:await_response], do: {:ok, %{}}, else: :ok)
+
+  defp written(acc \\ []) do
+    receive do
+      {:wrote, bus, id, register, value, awaited?} ->
+        written([{bus, id, register, value, awaited?} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  # Stands in for a `Feetech` driver `disarm/1` opens for itself.
+  defp start_fresh_bus do
+    test_pid = self()
+    bus = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> Process.exit(bus, :kill) end)
+
+    record_writes(bus)
+
+    Feetech
+    |> stub(:stop, fn ^bus ->
+      send(test_pid, {:stopped, bus})
+      :ok
+    end)
+
+    bus
+  end
+
+  defp dead_process do
+    pid = spawn(fn -> :ok end)
+    ref = Process.monitor(pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _normal_or_noproc}
+    pid
   end
 
   defp torque_enabled?(servo_table, servo_id) do
