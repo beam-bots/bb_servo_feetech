@@ -11,6 +11,15 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.7.4](https://github.com/beam-bots/bb_servo_pca9685/compare/v0.7.3...v0.7.4) (2026-12-03)
+
+
+
+
+### Bug Fixes:
+
+* disarm the servo bus when the controller has died [safety-critical] (#170) by James Harton
+
 ## [v0.7.3](https://github.com/beam-bots/bb_servo_pca9685/compare/v0.7.2...v0.7.3) (2026-12-02)
 
 
