@@ -264,10 +264,13 @@ defmodule BB.Servo.Feetech.Actuator do
   @doc """
   Safety disarm callback.
 
-  Returns :ok because torque management is handled by the controller.
-  The controller receives all registered servo IDs and disables torque
-  for all of them in a single sync_write operation, which is more
-  efficient for bus-based protocols.
+  Returns `:ok` without touching the bus. The controller owns the serial port
+  and disarms every servo on it — including when the controller process itself
+  has died — so a second handler per actuator would only contend with it for the
+  port. See "Safety" in `BB.Servo.Feetech.Controller`.
+
+  It is still registered with `BB.Safety`, because `bb` refuses to arm a robot
+  while any running component's `disarm/1` is unregistered.
   """
   @impl BB.Actuator
   def disarm(_opts), do: :ok
@@ -275,6 +278,7 @@ defmodule BB.Servo.Feetech.Actuator do
   @impl BB.Actuator
   def init(opts) do
     with {:ok, state} <- build_state(opts),
+         :ok <- register_for_disarm(state),
          :ok <- validate_controller(state),
          :ok <- await_controller(state),
          :ok <- disable_torque(state),
@@ -329,6 +333,10 @@ defmodule BB.Servo.Feetech.Actuator do
 
       {:ok, state}
     end
+  end
+
+  defp register_for_disarm(state) do
+    BB.Safety.register(__MODULE__, robot: state.bb.robot, path: state.bb.path)
   end
 
   defp validate_motor_profile(%{motor_lower: nil}, joint_name) do

@@ -41,9 +41,11 @@ Feetech.
 5. **Torque is centralised in the controller.** On arm it enables torque on all
    registered servos; on disarm or crash it disables (or holds) torque for every
    servo ID in one pass. The actuator's `disarm/1` is a deliberate no-op. The
-   servo list is read from the controller as the disarm runs, so a disarm that
-   arrives before any actuator has registered — during startup, or a topology
-   restart — fails rather than reporting an empty success.
+   controller re-registers with `BB.Safety` each time an actuator registers, so
+   the servo list `disarm/1` confirms is always current. If the controller has
+   died, `disarm/1` reopens the serial port itself. A disarm that arrives before
+   any actuator has registered — during startup, or a topology restart —
+   broadcasts torque-off and then fails rather than reporting an empty success.
 
 ## Wiring it into the DSL
 
