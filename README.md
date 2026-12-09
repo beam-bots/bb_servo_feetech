@@ -61,7 +61,7 @@ Or add `bb_servo_feetech` to your list of dependencies in `mix.exs` by hand:
 ```elixir
 def deps do
   [
-    {:bb_servo_feetech, "~> 0.7.4"}
+    {:bb_servo_feetech, "~> 0.7.5"}
   ]
 end
 ```
