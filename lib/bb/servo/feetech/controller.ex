@@ -944,6 +944,11 @@ defmodule BB.Servo.Feetech.Controller do
   @voltage_deadband 0.1
   @load_deadband 0.05
 
+  # Readings are converted (load from percent, temperature to kelvin) before
+  # they are compared, so a step of exactly the deadband can land a rounding
+  # error short of it.
+  @deadband_tolerance 1.0e-9
+
   defp status_changed?(_status, nil), do: true
 
   defp status_changed?(status, last) do
@@ -958,7 +963,9 @@ defmodule BB.Servo.Feetech.Controller do
   defp reading_changed?(nil, nil, _deadband), do: false
   defp reading_changed?(nil, _old, _deadband), do: true
   defp reading_changed?(_new, nil, _deadband), do: true
-  defp reading_changed?(new, old, deadband), do: abs(new - old) >= deadband
+
+  defp reading_changed?(new, old, deadband),
+    do: abs(new - old) >= deadband - @deadband_tolerance
 
   # Published beside the joint's `JointState`, so it is skipped for a servo
   # without a row just as `maybe_publish_position/3` skips one.

@@ -895,13 +895,13 @@ defmodule BB.Servo.Feetech.ControllerTest do
       assert_receive {:published, _robot, [:sensor, :feetech, :elbow],
                       %BB.Message{payload: %ServoStatus{}}}
 
-      stub_status_reads(load: [14.0, 16.0])
+      stub_status_reads(load: [14.9, 15.0])
       assert {:noreply, _state} = Controller.handle_info(:tick, state)
 
       assert_receive {:published, _robot, [:sensor, :feetech, :elbow],
                       %BB.Message{payload: %ServoStatus{load: load}}}
 
-      assert_in_delta load, 0.16, 1.0e-9
+      assert_in_delta load, 0.15, 1.0e-9
 
       refute_received {:published, _robot, [:sensor, :feetech, :shoulder],
                        %BB.Message{payload: %ServoStatus{}}}
