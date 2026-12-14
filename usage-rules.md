@@ -26,7 +26,8 @@ Feetech.
 2. **Servos are closed-loop; no separate sensor is needed.** The controller
    polls `present_position` and publishes `BB.Message.Sensor.JointState` per
    joint, plus `BB.Servo.Feetech.Message.ServoStatus` (temperature, voltage,
-   load, hardware error). The actuator declares `:position_feedback` through
+   load, hardware error) at the same path — filter with `message_types`. The
+   actuator declares `:position_feedback` through
    `c:BB.Actuator.capabilities/1`, so `BB.Dsl` doesn't warn that the joint needs
    a sensor. Simulation still substitutes an open-loop estimator, since there is
    no bus to read.

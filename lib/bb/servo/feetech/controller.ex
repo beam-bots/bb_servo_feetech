@@ -953,8 +953,20 @@ defmodule BB.Servo.Feetech.Controller do
   defp load_changed?(_, nil), do: true
   defp load_changed?(new, old), do: abs(new - old) >= @load_deadband
 
+  # Published beside the joint's `JointState`, so it is skipped for a servo
+  # without a row just as `maybe_publish_position/3` skips one.
   defp publish_servo_status(state, servo_id, status) do
-    case ServoStatus.new(state.name,
+    case :ets.lookup(state.servo_table, servo_id) do
+      [{^servo_id, actuator_path, _, _, _, _, _, _, _, _, _, _}] ->
+        publish_servo_status(state, servo_id, joint_name_from_path(actuator_path), status)
+
+      [] ->
+        :ok
+    end
+  end
+
+  defp publish_servo_status(state, servo_id, joint_name, status) do
+    case ServoStatus.new(joint_name,
            servo_id: servo_id,
            temperature: status.temperature || 0.0,
            voltage: status.voltage || 0.0,
@@ -962,7 +974,7 @@ defmodule BB.Servo.Feetech.Controller do
            hardware_error: status.hardware_error
          ) do
       {:ok, msg} ->
-        BB.publish(state.bb.robot, [:sensor, state.name, :servo_status], msg)
+        BB.publish(state.bb.robot, [:sensor, state.name, joint_name], msg)
 
       {:error, reason} ->
         Logger.warning("Failed to create ServoStatus message: #{inspect(reason)}")

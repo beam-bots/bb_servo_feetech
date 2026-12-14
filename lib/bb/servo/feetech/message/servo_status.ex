@@ -6,8 +6,15 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
   @moduledoc """
   Status information for a Feetech servo.
 
-  Published periodically by the controller when status polling is enabled.
-  Subscribe to `[:sensor, :controller_name, :servo_status]` to receive updates.
+  Published periodically by the controller when status polling is enabled, one
+  message per servo at the same path as its joint's `JointState`:
+  `[:sensor, controller_name, joint_name]`, with `frame_id` set to the joint
+  name. Filter by `message_types` to tell the two apart, and subscribe to
+  `[:sensor, controller_name]` to receive every servo on the bus:
+
+      BB.subscribe(MyRobot, [:sensor, :feetech],
+        message_types: [BB.Servo.Feetech.Message.ServoStatus]
+      )
 
   ## Fields
 
@@ -33,7 +40,7 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
 
       alias BB.Servo.Feetech.Message.ServoStatus
 
-      {:ok, msg} = ServoStatus.new(:feetech,
+      {:ok, msg} = ServoStatus.new(:shoulder,
         servo_id: 1,
         temperature: 45.0,
         voltage: 7.2,

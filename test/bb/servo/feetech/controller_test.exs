@@ -7,6 +7,7 @@ defmodule BB.Servo.Feetech.ControllerTest do
   use Mimic
 
   alias BB.Servo.Feetech.Controller
+  alias BB.Servo.Feetech.Message.ServoStatus
 
   @control_table Feetech.ControlTable.STS3215
 
@@ -838,6 +839,31 @@ defmodule BB.Servo.Feetech.ControllerTest do
 
       assert {:noreply, new_state} = Controller.handle_info(:tick, state)
       assert new_state.status_tick_counter == 0
+    end
+
+    test "publishes each servo's ServoStatus at its joint's path", %{state: state} do
+      state = %{state | status_tick_counter: 2}
+      test_pid = self()
+
+      Feetech
+      |> stub(:sync_read, fn
+        _pid, [1, 2], :present_position -> {:ok, [3.14, 1.57]}
+        _pid, [1, 2], :present_temperature -> {:ok, [35, 36]}
+        _pid, [1, 2], :present_voltage -> {:ok, [7.0, 7.1]}
+        _pid, [1, 2], :present_load -> {:ok, [10.0, 15.0]}
+        _pid, [1, 2], :hardware_error_status -> {:ok, [0, 0]}
+      end)
+
+      BB
+      |> stub(:publish, fn robot, path, msg -> send(test_pid, {:published, robot, path, msg}) end)
+
+      assert {:noreply, _state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, TestRobot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{frame_id: :shoulder, payload: %ServoStatus{servo_id: 1}}}
+
+      assert_receive {:published, TestRobot, [:sensor, :feetech, :elbow],
+                      %BB.Message{frame_id: :elbow, payload: %ServoStatus{servo_id: 2}}}
     end
   end
 
