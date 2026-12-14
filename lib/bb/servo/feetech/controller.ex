@@ -60,6 +60,10 @@ defmodule BB.Servo.Feetech.Controller do
   `sync_write` each, then clears them. It uses `BB.Actuator.to_joint_space/3` to
   translate encoder readings to joint-space before publishing `JointState`.
 
+  `present_temperature`, `present_voltage` and `present_load` hold what the
+  last status poll published: kelvin, volts, and a fraction of the servo's load
+  limit from -1.0 to 1.0.
+
   `pending_limit` is the torque ceiling, and has a slot of its own because it
   isn't a goal. A new motion command supersedes the last one, so `pending_writes`
   is replaced wholesale; a ceiling outlives the move it was set for, and would be
@@ -916,12 +920,20 @@ defmodule BB.Servo.Feetech.Controller do
 
   defp build_status(index, temp_results, voltage_results, load_results, error_results) do
     %{
-      temperature: Enum.at(temp_results, index),
+      temperature: celsius_to_kelvin(Enum.at(temp_results, index)),
       voltage: Enum.at(voltage_results, index),
-      load: Enum.at(load_results, index),
+      load: percent_to_fraction(Enum.at(load_results, index)),
       hardware_error: filter_hardware_error(Enum.at(error_results, index))
     }
   end
+
+  defp celsius_to_kelvin(nil), do: nil
+  defp celsius_to_kelvin(celsius), do: celsius + 273.15
+
+  # The control table decodes `present_load` to a percentage of the servo's
+  # limit, in 0.1% steps.
+  defp percent_to_fraction(nil), do: nil
+  defp percent_to_fraction(percent), do: percent / 100
 
   defp filter_hardware_error(nil), do: nil
 
@@ -930,7 +942,7 @@ defmodule BB.Servo.Feetech.Controller do
 
   @temp_deadband 1.0
   @voltage_deadband 0.1
-  @load_deadband 5.0
+  @load_deadband 0.05
 
   defp status_changed?(_status, nil), do: true
 

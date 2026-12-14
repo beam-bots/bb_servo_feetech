@@ -19,9 +19,9 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
   ## Fields
 
   - `servo_id` - The servo ID (1-253)
-  - `temperature` - Internal temperature in Celsius
+  - `temperature` - Internal temperature in kelvin
   - `voltage` - Input voltage in Volts
-  - `load` - Present load as a percentage (-100 to 100)
+  - `load` - Present load as a fraction of the servo's limit (-1.0 to 1.0)
   - `hardware_error` - Hardware error flags (nil if no errors)
 
   ## Hardware Error Flags
@@ -42,9 +42,9 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
 
       {:ok, msg} = ServoStatus.new(:shoulder,
         servo_id: 1,
-        temperature: 45.0,
+        temperature: 318.15,
         voltage: 7.2,
-        load: 25.0,
+        load: 0.25,
         hardware_error: nil
       )
   """
@@ -60,9 +60,13 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
   use BB.Message,
     schema: [
       servo_id: [type: :pos_integer, required: true, doc: "Servo ID (1-253)"],
-      temperature: [type: :number, required: true, doc: "Temperature in Celsius"],
+      temperature: [type: :number, required: true, doc: "Temperature in kelvin"],
       voltage: [type: :number, required: true, doc: "Input voltage in Volts"],
-      load: [type: :number, required: true, doc: "Load percentage (-100 to 100)"],
+      load: [
+        type: :number,
+        required: true,
+        doc: "Load as a fraction of the servo's limit (-1.0 to 1.0)"
+      ],
       hardware_error: [
         type: {:or, [:non_neg_integer, {:literal, nil}]},
         default: nil,

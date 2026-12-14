@@ -333,9 +333,9 @@ The controller periodically reads status registers and publishes
 a `BB.Servo.Feetech.Message.ServoStatus` message for each servo, at the same path
 as its joint's `JointState`, containing:
 
-- `temperature` - Internal temperature in Celsius
+- `temperature` - Internal temperature in kelvin
 - `voltage` - Input voltage in Volts
-- `load` - Load percentage (0-100)
+- `load` - Load as a fraction of the servo's limit (-1.0 to 1.0)
 - `hardware_error` - Hardware error flags (nil if no errors)
 
 Hardware errors are also reported to the safety system.
