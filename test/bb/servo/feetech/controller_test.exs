@@ -961,6 +961,25 @@ defmodule BB.Servo.Feetech.ControllerTest do
 
       refute_received {:published, _robot, _path, %BB.Message{payload: %ServoStatus{}}}
     end
+
+    test "republishes as soon as a failing reading recovers", %{state: state} do
+      state = %{state | status_every_n_ticks: 1}
+      publish_to_test_process()
+
+      stub_status_reads(load: {:error, :timeout})
+      assert {:noreply, state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{load: nil}}}
+
+      stub_status_reads([])
+      assert {:noreply, _state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{load: load}}}
+
+      assert_in_delta load, 0.1, 1.0e-9
+    end
   end
 
   defp stub_status_reads(readings) do
