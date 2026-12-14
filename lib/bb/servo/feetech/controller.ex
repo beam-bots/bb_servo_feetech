@@ -60,9 +60,10 @@ defmodule BB.Servo.Feetech.Controller do
   `sync_write` each, then clears them. It uses `BB.Actuator.to_joint_space/3` to
   translate encoder readings to joint-space before publishing `JointState`.
 
-  `present_temperature`, `present_voltage` and `present_load` hold what the
-  last status poll published: kelvin, volts, and a fraction of the servo's load
-  limit from -1.0 to 1.0.
+  `present_temperature`, `present_voltage` and `present_load` hold the latest
+  status reading, in the same units as `ServoStatus`: kelvin, volts, and a
+  fraction of the servo's load limit from -1.0 to 1.0, or nil when the read
+  failed.
 
   `pending_limit` is the torque ceiling, and has a slot of its own because it
   isn't a goal. A new motion command supersedes the last one, so `pending_writes`

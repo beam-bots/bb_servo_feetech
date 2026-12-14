@@ -22,10 +22,10 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
   - `temperature` - Internal temperature in kelvin
   - `voltage` - Input voltage in Volts
   - `load` - Present load as a fraction of the servo's limit (-1.0 to 1.0)
+  - `hardware_error` - Hardware error flags, 0 when there are none
 
-  `temperature`, `voltage` and `load` are nil when the read failed, so a
-  failed read never looks like a real reading.
-  - `hardware_error` - Hardware error flags (nil if no errors)
+  Every reading is nil when the read failed, so a failed read never looks like
+  a real reading, or like a servo with no errors.
 
   ## Hardware Error Flags
 
@@ -81,7 +81,7 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
       hardware_error: [
         type: {:or, [:non_neg_integer, {:literal, nil}]},
         default: nil,
-        doc: "Hardware error flags (nil if no errors)"
+        doc: "Hardware error flags, 0 when there are none (nil if the read failed)"
       ]
     ]
 

@@ -336,7 +336,7 @@ as its joint's `JointState`, containing:
 - `temperature` - Internal temperature in kelvin
 - `voltage` - Input voltage in Volts
 - `load` - Load as a fraction of the servo's limit (-1.0 to 1.0)
-- `hardware_error` - Hardware error flags (nil if no errors)
+- `hardware_error` - Hardware error flags, 0 when there are none (nil if the read failed)
 
 `temperature`, `voltage` and `load` are `nil` when the read failed, rather
 than a value that could pass for a real reading. A reading that fails or

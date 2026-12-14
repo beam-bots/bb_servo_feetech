@@ -29,8 +29,8 @@ Feetech.
    load, hardware error) at the same path — filter with `message_types`. A
    reading that failed is `nil`, never `0.0`. The actuator declares
    `:position_feedback` through `c:BB.Actuator.capabilities/1`, so `BB.Dsl`
-   doesn't warn that the joint needs a sensor. Simulation still substitutes an open-loop estimator, since there is
-   no bus to read.
+   doesn't warn that the joint needs a sensor. Simulation still substitutes an
+   open-loop estimator, since there is no bus to read.
 3. **Command joint-space; the transmission handles motor-space.** Set positions
    in radians via `BB.Actuator`; BB applies the joint's `transmission`
    (`reversed?`, `offset`, gearing) before the value reaches the driver.
