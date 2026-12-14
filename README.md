@@ -338,6 +338,10 @@ as its joint's `JointState`, containing:
 - `load` - Load as a fraction of the servo's limit (-1.0 to 1.0)
 - `hardware_error` - Hardware error flags (nil if no errors)
 
+`temperature`, `voltage` and `load` are `nil` when the read failed, rather
+than a value that could pass for a real reading. A reading that fails or
+recovers is published straight away.
+
 Hardware errors are also reported to the safety system.
 
 Subscribe to one servo's status, or to every servo on the bus with a subtree

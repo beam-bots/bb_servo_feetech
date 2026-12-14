@@ -947,23 +947,18 @@ defmodule BB.Servo.Feetech.Controller do
   defp status_changed?(_status, nil), do: true
 
   defp status_changed?(status, last) do
-    temp_changed?(status.temperature, last.temperature) or
-      voltage_changed?(status.voltage, last.voltage) or
-      load_changed?(status.load, last.load) or
+    reading_changed?(status.temperature, last.temperature, @temp_deadband) or
+      reading_changed?(status.voltage, last.voltage, @voltage_deadband) or
+      reading_changed?(status.load, last.load, @load_deadband) or
       status.hardware_error != last.hardware_error
   end
 
-  defp temp_changed?(nil, _), do: false
-  defp temp_changed?(_, nil), do: true
-  defp temp_changed?(new, old), do: abs(new - old) >= @temp_deadband
-
-  defp voltage_changed?(nil, _), do: false
-  defp voltage_changed?(_, nil), do: true
-  defp voltage_changed?(new, old), do: abs(new - old) >= @voltage_deadband
-
-  defp load_changed?(nil, _), do: false
-  defp load_changed?(_, nil), do: true
-  defp load_changed?(new, old), do: abs(new - old) >= @load_deadband
+  # A reading that fails, or recovers, is a change regardless of the deadband,
+  # so subscribers learn straight away that it is unknown or known again.
+  defp reading_changed?(nil, nil, _deadband), do: false
+  defp reading_changed?(nil, _old, _deadband), do: true
+  defp reading_changed?(_new, nil, _deadband), do: true
+  defp reading_changed?(new, old, deadband), do: abs(new - old) >= deadband
 
   # Published beside the joint's `JointState`, so it is skipped for a servo
   # without a row just as `maybe_publish_position/3` skips one.
@@ -980,9 +975,9 @@ defmodule BB.Servo.Feetech.Controller do
   defp publish_servo_status(state, servo_id, joint_name, status) do
     case ServoStatus.new(joint_name,
            servo_id: servo_id,
-           temperature: status.temperature || 0.0,
-           voltage: status.voltage || 0.0,
-           load: status.load || 0.0,
+           temperature: status.temperature,
+           voltage: status.voltage,
+           load: status.load,
            hardware_error: status.hardware_error
          ) do
       {:ok, msg} ->

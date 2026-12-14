@@ -140,7 +140,8 @@ Bridge (GenServer) --reads/writes--> Controller --reads/writes--> Servo register
 - **ServoStatus** (`lib/bb/servo/feetech/message/servo_status.ex`) - Message struct for servo status
   information (temperature, voltage, load, hardware errors). Published per servo at its joint's
   `JointState` path, `[:sensor, controller_name, joint_name]`, so subscribers filter by
-  `message_types`.
+  `message_types`. A failed read is published as `nil`, never as `0.0`, and a reading going to or
+  from `nil` always counts as a change.
 
 ### BB Framework Integration
 

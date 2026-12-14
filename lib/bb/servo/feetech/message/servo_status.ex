@@ -22,6 +22,9 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
   - `temperature` - Internal temperature in kelvin
   - `voltage` - Input voltage in Volts
   - `load` - Present load as a fraction of the servo's limit (-1.0 to 1.0)
+
+  `temperature`, `voltage` and `load` are nil when the read failed, so a
+  failed read never looks like a real reading.
   - `hardware_error` - Hardware error flags (nil if no errors)
 
   ## Hardware Error Flags
@@ -60,12 +63,20 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
   use BB.Message,
     schema: [
       servo_id: [type: :pos_integer, required: true, doc: "Servo ID (1-253)"],
-      temperature: [type: :number, required: true, doc: "Temperature in kelvin"],
-      voltage: [type: :number, required: true, doc: "Input voltage in Volts"],
-      load: [
-        type: :number,
+      temperature: [
+        type: {:or, [:number, {:literal, nil}]},
         required: true,
-        doc: "Load as a fraction of the servo's limit (-1.0 to 1.0)"
+        doc: "Temperature in kelvin (nil when the read failed)"
+      ],
+      voltage: [
+        type: {:or, [:number, {:literal, nil}]},
+        required: true,
+        doc: "Input voltage in Volts (nil when the read failed)"
+      ],
+      load: [
+        type: {:or, [:number, {:literal, nil}]},
+        required: true,
+        doc: "Load as a fraction of the servo's limit (-1.0 to 1.0, nil when the read failed)"
       ],
       hardware_error: [
         type: {:or, [:non_neg_integer, {:literal, nil}]},
@@ -76,9 +87,9 @@ defmodule BB.Servo.Feetech.Message.ServoStatus do
 
   @type t :: %__MODULE__{
           servo_id: pos_integer(),
-          temperature: number(),
-          voltage: number(),
-          load: number(),
+          temperature: number() | nil,
+          voltage: number() | nil,
+          load: number() | nil,
           hardware_error: non_neg_integer() | nil
         }
 end
