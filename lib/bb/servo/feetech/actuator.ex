@@ -109,7 +109,7 @@ defmodule BB.Servo.Feetech.Actuator do
 
   Velocity and effort feedback aren't declared. Speed is never read back at all,
   and `present_load` is read only by the status poll, which reports it as
-  `BB.Servo.Feetech.Message.ServoStatus` — a percentage of the servo's own
+  `BB.Servo.Feetech.Message.ServoStatus` — a fraction of the servo's own
   limit, not a torque — rather than as joint state.
 
   ## Example DSL Usage

@@ -60,6 +60,11 @@ defmodule BB.Servo.Feetech.Controller do
   `sync_write` each, then clears them. It uses `BB.Actuator.to_joint_space/3` to
   translate encoder readings to joint-space before publishing `JointState`.
 
+  `present_temperature`, `present_voltage` and `present_load` hold the latest
+  status reading, in the same units as `ServoStatus`: kelvin, volts, and a
+  fraction of the servo's load limit from -1.0 to 1.0, or nil when the read
+  failed.
+
   `pending_limit` is the torque ceiling, and has a slot of its own because it
   isn't a goal. A new motion command supersedes the last one, so `pending_writes`
   is replaced wholesale; a ceiling outlives the move it was set for, and would be
@@ -916,12 +921,20 @@ defmodule BB.Servo.Feetech.Controller do
 
   defp build_status(index, temp_results, voltage_results, load_results, error_results) do
     %{
-      temperature: Enum.at(temp_results, index),
+      temperature: celsius_to_kelvin(Enum.at(temp_results, index)),
       voltage: Enum.at(voltage_results, index),
-      load: Enum.at(load_results, index),
+      load: percent_to_fraction(Enum.at(load_results, index)),
       hardware_error: filter_hardware_error(Enum.at(error_results, index))
     }
   end
+
+  defp celsius_to_kelvin(nil), do: nil
+  defp celsius_to_kelvin(celsius), do: celsius + 273.15
+
+  # The control table decodes `present_load` to a percentage of the servo's
+  # limit, in 0.1% steps.
+  defp percent_to_fraction(nil), do: nil
+  defp percent_to_fraction(percent), do: percent / 100
 
   defp filter_hardware_error(nil), do: nil
 
@@ -930,39 +943,53 @@ defmodule BB.Servo.Feetech.Controller do
 
   @temp_deadband 1.0
   @voltage_deadband 0.1
-  @load_deadband 5.0
+  @load_deadband 0.05
+
+  # Readings are converted (load from percent, temperature to kelvin) before
+  # they are compared, so a step of exactly the deadband can land a rounding
+  # error short of it.
+  @deadband_tolerance 1.0e-9
 
   defp status_changed?(_status, nil), do: true
 
   defp status_changed?(status, last) do
-    temp_changed?(status.temperature, last.temperature) or
-      voltage_changed?(status.voltage, last.voltage) or
-      load_changed?(status.load, last.load) or
+    reading_changed?(status.temperature, last.temperature, @temp_deadband) or
+      reading_changed?(status.voltage, last.voltage, @voltage_deadband) or
+      reading_changed?(status.load, last.load, @load_deadband) or
       status.hardware_error != last.hardware_error
   end
 
-  defp temp_changed?(nil, _), do: false
-  defp temp_changed?(_, nil), do: true
-  defp temp_changed?(new, old), do: abs(new - old) >= @temp_deadband
+  # A reading that fails, or recovers, is a change regardless of the deadband,
+  # so subscribers learn straight away that it is unknown or known again.
+  defp reading_changed?(nil, nil, _deadband), do: false
+  defp reading_changed?(nil, _old, _deadband), do: true
+  defp reading_changed?(_new, nil, _deadband), do: true
 
-  defp voltage_changed?(nil, _), do: false
-  defp voltage_changed?(_, nil), do: true
-  defp voltage_changed?(new, old), do: abs(new - old) >= @voltage_deadband
+  defp reading_changed?(new, old, deadband),
+    do: abs(new - old) >= deadband - @deadband_tolerance
 
-  defp load_changed?(nil, _), do: false
-  defp load_changed?(_, nil), do: true
-  defp load_changed?(new, old), do: abs(new - old) >= @load_deadband
-
+  # Published beside the joint's `JointState`, so it is skipped for a servo
+  # without a row just as `maybe_publish_position/3` skips one.
   defp publish_servo_status(state, servo_id, status) do
-    case ServoStatus.new(state.name,
+    case :ets.lookup(state.servo_table, servo_id) do
+      [{^servo_id, actuator_path, _, _, _, _, _, _, _, _, _, _}] ->
+        publish_servo_status(state, servo_id, joint_name_from_path(actuator_path), status)
+
+      [] ->
+        :ok
+    end
+  end
+
+  defp publish_servo_status(state, servo_id, joint_name, status) do
+    case ServoStatus.new(joint_name,
            servo_id: servo_id,
-           temperature: status.temperature || 0.0,
-           voltage: status.voltage || 0.0,
-           load: status.load || 0.0,
+           temperature: status.temperature,
+           voltage: status.voltage,
+           load: status.load,
            hardware_error: status.hardware_error
          ) do
       {:ok, msg} ->
-        BB.publish(state.bb.robot, [:sensor, state.name, :servo_status], msg)
+        BB.publish(state.bb.robot, [:sensor, state.name, joint_name], msg)
 
       {:error, reason} ->
         Logger.warning("Failed to create ServoStatus message: #{inspect(reason)}")

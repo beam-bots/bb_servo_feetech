@@ -7,6 +7,7 @@ defmodule BB.Servo.Feetech.ControllerTest do
   use Mimic
 
   alias BB.Servo.Feetech.Controller
+  alias BB.Servo.Feetech.Message.ServoStatus
 
   @control_table Feetech.ControlTable.STS3215
 
@@ -839,6 +840,171 @@ defmodule BB.Servo.Feetech.ControllerTest do
       assert {:noreply, new_state} = Controller.handle_info(:tick, state)
       assert new_state.status_tick_counter == 0
     end
+
+    test "publishes each servo's ServoStatus at its joint's path", %{state: state} do
+      state = %{state | status_tick_counter: 2}
+      stub_status_reads([])
+      publish_to_test_process()
+
+      assert {:noreply, _state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, TestRobot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{frame_id: :shoulder, payload: %ServoStatus{servo_id: 1}}}
+
+      assert_receive {:published, TestRobot, [:sensor, :feetech, :elbow],
+                      %BB.Message{frame_id: :elbow, payload: %ServoStatus{servo_id: 2}}}
+    end
+
+    test "reports temperature in kelvin and load as a fraction of the servo's limit", %{
+      state: state,
+      servo_table: servo_table
+    } do
+      state = %{state | status_tick_counter: 2}
+      stub_status_reads(temperature: [40, 41], load: [-25.5, 100.0])
+      publish_to_test_process()
+
+      assert {:noreply, _state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{} = shoulder}}
+
+      assert_in_delta shoulder.temperature, 313.15, 1.0e-9
+      assert_in_delta shoulder.load, -0.255, 1.0e-9
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :elbow],
+                      %BB.Message{payload: %ServoStatus{} = elbow}}
+
+      assert_in_delta elbow.temperature, 314.15, 1.0e-9
+      assert_in_delta elbow.load, 1.0, 1.0e-9
+
+      [{1, _, _, _, _, temperature, _, load, _, _, _, _}] = :ets.lookup(servo_table, 1)
+      assert_in_delta temperature, 313.15, 1.0e-9
+      assert_in_delta load, -0.255, 1.0e-9
+    end
+
+    test "republishes only once load moves by five percent of the servo's limit", %{state: state} do
+      state = %{state | status_every_n_ticks: 1}
+      publish_to_test_process()
+
+      stub_status_reads(load: [10.0, 10.0])
+      assert {:noreply, state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{}}}
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :elbow],
+                      %BB.Message{payload: %ServoStatus{}}}
+
+      stub_status_reads(load: [14.9, 15.0])
+      assert {:noreply, _state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :elbow],
+                      %BB.Message{payload: %ServoStatus{load: load}}}
+
+      assert_in_delta load, 0.15, 1.0e-9
+
+      refute_received {:published, _robot, [:sensor, :feetech, :shoulder],
+                       %BB.Message{payload: %ServoStatus{}}}
+    end
+
+    test "publishes nil for a reading that fails on the first poll", %{state: state} do
+      state = %{state | status_tick_counter: 2}
+      stub_status_reads(temperature: {:error, :timeout})
+      publish_to_test_process()
+
+      assert {:noreply, _state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{} = shoulder}}
+
+      assert shoulder.temperature == nil
+      assert_in_delta shoulder.voltage, 7.0, 1.0e-9
+      assert_in_delta shoulder.load, 0.1, 1.0e-9
+    end
+
+    test "publishes nil as soon as a good reading starts failing", %{state: state} do
+      state = %{state | status_every_n_ticks: 1}
+      publish_to_test_process()
+
+      stub_status_reads([])
+      assert {:noreply, state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{voltage: voltage}}}
+
+      assert_in_delta voltage, 7.0, 1.0e-9
+
+      stub_status_reads(voltage: {:error, :timeout})
+      assert {:noreply, _state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{voltage: nil}}}
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :elbow],
+                      %BB.Message{payload: %ServoStatus{voltage: nil}}}
+    end
+
+    test "does not republish a reading that keeps failing", %{state: state} do
+      state = %{state | status_every_n_ticks: 1}
+      publish_to_test_process()
+      stub_status_reads(load: {:error, :timeout})
+
+      assert {:noreply, state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{load: nil}}}
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :elbow],
+                      %BB.Message{payload: %ServoStatus{load: nil}}}
+
+      assert {:noreply, _state} = Controller.handle_info(:tick, state)
+
+      refute_received {:published, _robot, _path, %BB.Message{payload: %ServoStatus{}}}
+    end
+
+    test "republishes as soon as a failing reading recovers", %{state: state} do
+      state = %{state | status_every_n_ticks: 1}
+      publish_to_test_process()
+
+      stub_status_reads(load: {:error, :timeout})
+      assert {:noreply, state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{load: nil}}}
+
+      stub_status_reads([])
+      assert {:noreply, _state} = Controller.handle_info(:tick, state)
+
+      assert_receive {:published, _robot, [:sensor, :feetech, :shoulder],
+                      %BB.Message{payload: %ServoStatus{load: load}}}
+
+      assert_in_delta load, 0.1, 1.0e-9
+    end
+  end
+
+  defp stub_status_reads(readings) do
+    temperature = Keyword.get(readings, :temperature, [35, 36])
+    voltage = Keyword.get(readings, :voltage, [7.0, 7.1])
+    load = Keyword.get(readings, :load, [10.0, 15.0])
+
+    Feetech
+    |> stub(:sync_read, fn
+      _pid, [1, 2], :present_position -> {:ok, [3.14, 1.57]}
+      _pid, [1, 2], :present_temperature -> sync_read_result(temperature)
+      _pid, [1, 2], :present_voltage -> sync_read_result(voltage)
+      _pid, [1, 2], :present_load -> sync_read_result(load)
+      _pid, [1, 2], :hardware_error_status -> {:ok, [0, 0]}
+    end)
+  end
+
+  defp sync_read_result({:error, _reason} = error), do: error
+  defp sync_read_result(values), do: {:ok, values}
+
+  defp publish_to_test_process do
+    test_pid = self()
+
+    BB
+    |> stub(:publish, fn robot, path, msg -> send(test_pid, {:published, robot, path, msg}) end)
   end
 
   defp controller_state(_context \\ %{}) do

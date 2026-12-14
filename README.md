@@ -322,25 +322,36 @@ knows.
 Subscribe to position updates:
 
 ```elixir
-BB.subscribe(MyRobot.Robot, [:sensor, :feetech, :shoulder])
+BB.subscribe(MyRobot.Robot, [:sensor, :feetech, :shoulder],
+  message_types: [BB.Message.Sensor.JointState]
+)
 ```
 
 ### Status Monitoring
 
 The controller periodically reads status registers and publishes
-`BB.Servo.Feetech.Message.ServoStatus` messages containing:
+a `BB.Servo.Feetech.Message.ServoStatus` message for each servo, at the same path
+as its joint's `JointState`, containing:
 
-- `temperature` - Internal temperature in Celsius
+- `temperature` - Internal temperature in kelvin
 - `voltage` - Input voltage in Volts
-- `load` - Load percentage (0-100)
-- `hardware_error` - Hardware error flags (nil if no errors)
+- `load` - Load as a fraction of the servo's limit (-1.0 to 1.0)
+- `hardware_error` - Hardware error flags, 0 when there are none (nil if the read failed)
+
+`temperature`, `voltage` and `load` are `nil` when the read failed, rather
+than a value that could pass for a real reading. A reading that fails or
+recovers is published straight away.
 
 Hardware errors are also reported to the safety system.
 
-Subscribe to status updates:
+Subscribe to one servo's status, or to every servo on the bus with a subtree
+subscription:
 
 ```elixir
-BB.subscribe(MyRobot.Robot, [:sensor, :feetech, :servo_status])
+alias BB.Servo.Feetech.Message.ServoStatus
+
+BB.subscribe(MyRobot.Robot, [:sensor, :feetech, :shoulder], message_types: [ServoStatus])
+BB.subscribe(MyRobot.Robot, [:sensor, :feetech], message_types: [ServoStatus])
 ```
 
 ### Parameter Bridge
