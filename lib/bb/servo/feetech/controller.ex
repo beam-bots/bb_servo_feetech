@@ -426,12 +426,12 @@ defmodule BB.Servo.Feetech.Controller do
   def handle_call({:write, servo_id, :torque_enable, value}, _from, state) do
     result = Feetech.write(state.feetech, servo_id, :torque_enable, value, await_response: true)
     cache_torque_state(state, servo_id, value, result)
-    {:reply, result, state}
+    {:reply, acknowledge(state, servo_id, :torque_enable, result), state}
   end
 
   def handle_call({:write, servo_id, param, value}, _from, state) do
     result = Feetech.write(state.feetech, servo_id, param, value, await_response: true)
-    {:reply, result, state}
+    {:reply, acknowledge(state, servo_id, param, result), state}
   end
 
   def handle_call({:write_raw, servo_id, :torque_enable, value}, _from, state) do
@@ -439,12 +439,12 @@ defmodule BB.Servo.Feetech.Controller do
       Feetech.write_raw(state.feetech, servo_id, :torque_enable, value, await_response: true)
 
     cache_torque_state(state, servo_id, value != 0, result)
-    {:reply, result, state}
+    {:reply, acknowledge(state, servo_id, :torque_enable, result), state}
   end
 
   def handle_call({:write_raw, servo_id, param, value}, _from, state) do
     result = Feetech.write_raw(state.feetech, servo_id, param, value, await_response: true)
-    {:reply, result, state}
+    {:reply, acknowledge(state, servo_id, param, result), state}
   end
 
   def handle_call({:ping, servo_id}, _from, state) do
@@ -780,7 +780,7 @@ defmodule BB.Servo.Feetech.Controller do
            )}
 
         {:error, reason} ->
-          {:error, {:servo, servo_id, :present_position, reason}}
+          {:error, bus_error(state.bus[:port], servo_id, {:read, :present_position}, reason)}
       end
     else
       {:ok, pending_writes}
@@ -790,9 +790,8 @@ defmodule BB.Servo.Feetech.Controller do
   defp write_each(state, servo_id, pending_writes) do
     Enum.reduce_while(pending_writes, :ok, fn write, :ok ->
       case write_pending(state, servo_id, write) do
-        {:ok, _status} -> {:cont, :ok}
         :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, {:servo, servo_id, elem(write, 0), reason}}}
+        {:error, _} = error -> {:halt, error}
       end
     end)
   end
@@ -807,23 +806,23 @@ defmodule BB.Servo.Feetech.Controller do
   end
 
   defp write_pending(state, servo_id, {param, value}),
-    do: write_param(state, servo_id, param, value)
+    do: acknowledge(state, servo_id, param, write_param(state, servo_id, param, value))
 
   defp acknowledged(state, servo_id, param, value) do
-    case Feetech.write_raw(state.feetech, servo_id, param, value, await_response: true) do
-      {:ok, _status} -> :ok
-      :ok -> :ok
-      {:error, _} = error -> error
-    end
+    result = Feetech.write_raw(state.feetech, servo_id, param, value, await_response: true)
+    acknowledge(state, servo_id, param, result)
   end
 
   defp enable_torque(state, servo_id) do
-    case Feetech.write(state.feetech, servo_id, :torque_enable, true, await_response: true) do
-      {:ok, _status} -> :ok
-      :ok -> :ok
-      {:error, reason} -> {:error, {:servo, servo_id, :torque_enable, reason}}
-    end
+    result = Feetech.write(state.feetech, servo_id, :torque_enable, true, await_response: true)
+    acknowledge(state, servo_id, :torque_enable, result)
   end
+
+  defp acknowledge(_state, _servo_id, _param, {:ok, _status}), do: :ok
+  defp acknowledge(_state, _servo_id, _param, :ok), do: :ok
+
+  defp acknowledge(state, servo_id, param, {:error, reason}),
+    do: {:error, bus_error(state.bus[:port], servo_id, {:write, param}, reason)}
 
   defp cache_torque_state(_state, _servo_id, _enabled?, {:error, _reason}), do: false
 
