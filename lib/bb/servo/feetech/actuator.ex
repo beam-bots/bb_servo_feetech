@@ -667,8 +667,9 @@ defmodule BB.Servo.Feetech.Actuator do
   end
 
   def handle_command(%Message{payload: %Command.Velocity{} = cmd}, state) do
-    state = schedule_expiry(state, cmd.duration)
-    reply(state, apply_write(state, [{:goal_speed, clamp_speed(cmd.velocity, state)}]))
+    state
+    |> apply_write([{:goal_speed, clamp_speed(cmd.velocity, state)}])
+    |> reply_with_expiry(state, cmd.duration)
   end
 
   # There is no torque goal on these servos. `torque_limit` is a ceiling on what
@@ -676,19 +677,21 @@ defmodule BB.Servo.Feetech.Actuator do
   # which is how you get a gripper that squeezes to a limit rather than to a
   # position. Setting it will not, on its own, make the joint move.
   def handle_command(%Message{payload: %Command.Effort{} = cmd}, state) do
-    state = schedule_expiry(state, cmd.duration)
     fraction = effort_to_fraction(cmd.effort, state)
 
     # A ceiling outlives the move it was set for, so it gets its own slot rather
     # than sharing the one a motion command replaces wholesale. On the resume
     # path it travels with the goal, because torque has to come back on and the
     # ceiling must be in place before the servo starts pulling against it.
-    if torque_enabled?(state) do
-      write_torque_limit(state, fraction)
-      {:noreply, state}
-    else
-      reply(state, resume(state, [{:torque_limit, fraction}]))
-    end
+    result =
+      if torque_enabled?(state) do
+        write_torque_limit(state, fraction)
+        :ok
+      else
+        resume(state, [{:torque_limit, fraction}])
+      end
+
+    reply_with_expiry(result, state, cmd.duration)
   end
 
   @impl BB.Actuator
@@ -758,6 +761,12 @@ defmodule BB.Servo.Feetech.Actuator do
 
     {:reply, {:error, reason}, state}
   end
+
+  # The expiry is armed only once the command has been taken. A refused command
+  # changes nothing, so it leaves any earlier command's expiry as it was rather
+  # than leaving a timer to act, later, on a command its caller was told failed.
+  defp reply_with_expiry(:ok, state, duration), do: reply(schedule_expiry(state, duration), :ok)
+  defp reply_with_expiry(error, state, _duration), do: reply(state, error)
 
   # An expiring command or a trajectory's next leg has no caller waiting, so a
   # failed write there has no one to refuse. Stopping lets `init/1` cut torque

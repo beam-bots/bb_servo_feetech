@@ -103,7 +103,8 @@ Bridge (GenServer) --reads/writes--> Controller --reads/writes--> Servo register
   A bus write that fails while `handle_command/2` runs — `Stop`'s `torque_enable` write, or the
   controller's `{:resume_servo, ...}` for any command to a passive joint — is refused with
   `{:reply, {:error, reason}, state}` and logged, and the actuator keeps running. `reason` is
-  the `BB.Error.Hardware.BusError` the controller built. Writes the controller makes on
+  the `BB.Error.Hardware.BusError` the controller built. A refused `Velocity` or `Effort` arms
+  no `duration` expiry, and leaves an earlier command's as it was. Writes the controller makes on
   its tick, and the expiry and trajectory timers in `handle_info/2`, have no caller to refuse:
   the tick drops the result, and the timers stop the actuator so `init/1` starts it afresh.
 

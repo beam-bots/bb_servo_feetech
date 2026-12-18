@@ -1457,6 +1457,40 @@ defmodule BB.Servo.Feetech.ActuatorTest do
                Actuator.handle_command(%Message{payload: %Command.Effort{effort: 0.5}}, state)
     end
 
+    test "arms no expiry for a refused velocity", context do
+      %{state: state} = passive_state(context)
+      fail_resume()
+      cmd = %Command.Velocity{velocity: 0.5, duration: 50}
+
+      assert {:reply, {:error, _error}, refused} =
+               Actuator.handle_command(%Message{payload: cmd}, state)
+
+      assert is_nil(refused.expiry_timer)
+    end
+
+    test "arms no expiry for a refused effort", context do
+      %{state: state} = passive_state(context)
+      fail_resume()
+      cmd = %Command.Effort{effort: 0.5, duration: 50}
+
+      assert {:reply, {:error, _error}, refused} =
+               Actuator.handle_command(%Message{payload: cmd}, state)
+
+      assert is_nil(refused.expiry_timer)
+    end
+
+    test "a refused command leaves an earlier command's expiry as it was", context do
+      %{state: state} = passive_state(context)
+      state = %{state | expiry_timer: earlier = make_ref()}
+      fail_resume()
+      cmd = %Command.Velocity{velocity: 0.5, duration: 50}
+
+      assert {:reply, {:error, _error}, refused} =
+               Actuator.handle_command(%Message{payload: cmd}, state)
+
+      assert refused.expiry_timer == earlier
+    end
+
     test "stops the actuator when an expiry's write fails, having no one to refuse", context do
       %{state: state} = armed_state(context)
       state = %{state | expiry_action: :stop, expiry_timer: timer = make_ref()}
