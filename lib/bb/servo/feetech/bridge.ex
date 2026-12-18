@@ -139,12 +139,8 @@ defmodule BB.Servo.Feetech.Bridge do
          :ok <- validate_known_param(state.control_table, param_name),
          :ok <- validate_writable(state.control_table, param_name),
          :ok <- validate_torque_requirement(state, servo_id, param_name),
-         result <- write_param(state, servo_id, param_name, value) do
-      case result do
-        :ok -> {:ok, state}
-        {:ok, _} -> {:ok, state}
-        {:error, reason} -> {:error, reason, state}
-      end
+         :ok <- write_param(state, servo_id, param_name, value) do
+      {:ok, state}
     else
       {:error, reason} -> {:error, reason, state}
     end

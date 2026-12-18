@@ -6,6 +6,7 @@ defmodule BB.Servo.Feetech.ControllerTest do
   use ExUnit.Case, async: false
   use Mimic
 
+  alias BB.Error.Hardware.BusError
   alias BB.Servo.Feetech.Controller
   alias BB.Servo.Feetech.Message.ServoStatus
 
@@ -478,6 +479,40 @@ defmodule BB.Servo.Feetech.ControllerTest do
       message = {:write_raw, 1, :goal_position, 2048}
       assert {:reply, :ok, ^state} = Controller.handle_call(message, {self(), make_ref()}, state)
     end
+
+    test "answers a write the servo acknowledged with :ok", %{state: state} do
+      Feetech
+      |> expect(:write, fn _pid, 1, :goal_speed, 1.0, _opts -> {:ok, %{error: 0}} end)
+
+      message = {:write, 1, :goal_speed, 1.0}
+      assert {:reply, :ok, ^state} = Controller.handle_call(message, {self(), make_ref()}, state)
+    end
+
+    test "reports a failed write as a bus error", %{state: state} do
+      Feetech
+      |> expect(:write, fn _pid, 1, :torque_enable, false, _opts -> {:error, :timeout} end)
+
+      message = {:write, 1, :torque_enable, false}
+
+      assert {:reply,
+              {:error,
+               %BusError{
+                 bus: "/dev/ttyUSB0",
+                 address: 1,
+                 operation: {:write, :torque_enable},
+                 reason: :timeout
+               }}, ^state} = Controller.handle_call(message, {self(), make_ref()}, state)
+    end
+
+    test "reports a failed raw write as a bus error", %{state: state} do
+      Feetech
+      |> expect(:write_raw, fn _pid, 1, :goal_position, 2048, _opts -> {:error, :timeout} end)
+
+      message = {:write_raw, 1, :goal_position, 2048}
+
+      assert {:reply, {:error, %BusError{address: 1, operation: {:write, :goal_position}}},
+              ^state} = Controller.handle_call(message, {self(), make_ref()}, state)
+    end
   end
 
   describe "torque state caching" do
@@ -585,10 +620,52 @@ defmodule BB.Servo.Feetech.ControllerTest do
 
       message = {:resume_servo, 1, [{:goal_position, 2048}]}
 
-      assert {:reply, {:error, {:servo, 1, :goal_position, :timeout}}, _state} =
-               Controller.handle_call(message, {self(), make_ref()}, state)
+      assert {:reply,
+              {:error,
+               %BusError{
+                 bus: "/dev/ttyUSB0",
+                 address: 1,
+                 operation: {:write, :goal_position},
+                 reason: :timeout
+               }}, _state} = Controller.handle_call(message, {self(), make_ref()}, state)
 
       refute torque_enabled?(servo_table, 1)
+    end
+
+    test "names the register when the speed half of a move fails", %{state: state} do
+      Feetech
+      |> expect(:write_raw, fn _pid, 1, :goal_speed, 100, _opts -> {:error, :timeout} end)
+      |> reject(:write, 5)
+
+      message = {:resume_servo, 1, [{:position_move, {2048, 100}}]}
+
+      assert {:reply, {:error, %BusError{operation: {:write, :goal_speed}}}, _state} =
+               Controller.handle_call(message, {self(), make_ref()}, state)
+    end
+
+    test "reports a failed read of where the joint has come to rest", %{state: state} do
+      Feetech
+      |> expect(:read_raw, fn _pid, 1, :present_position -> {:error, :timeout} end)
+      |> reject(:write_raw, 5)
+      |> reject(:write, 5)
+
+      message = {:resume_servo, 1, [{:present_position, nil}]}
+
+      assert {:reply,
+              {:error,
+               %BusError{address: 1, operation: {:read, :present_position}, reason: :timeout}},
+              _state} = Controller.handle_call(message, {self(), make_ref()}, state)
+    end
+
+    test "reports a failed torque write", %{state: state} do
+      Feetech
+      |> expect(:write_raw, fn _pid, 1, :goal_position, 2048, _opts -> :ok end)
+      |> expect(:write, fn _pid, 1, :torque_enable, true, _opts -> {:error, :timeout} end)
+
+      message = {:resume_servo, 1, [{:goal_position, 2048}]}
+
+      assert {:reply, {:error, %BusError{operation: {:write, :torque_enable}}}, _state} =
+               Controller.handle_call(message, {self(), make_ref()}, state)
     end
 
     test "a converted param goes through the control table", %{state: state} do

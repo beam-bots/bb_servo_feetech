@@ -192,7 +192,7 @@ end
 The framework's refusals are `BB.Error` structs — `BB.Error.State.NotArmed` for
 a robot that isn't armed, `BB.Error.State.UnsupportedCommand` for a command this
 actuator's `mode` doesn't admit. A command whose bus write fails is refused with
-the reason the bus gave (see [Failed Writes](#failed-writes)).
+a `BB.Error.Hardware.BusError` (see [Failed Writes](#failed-writes)).
 
 ### Direct Delivery (for time-critical control)
 
@@ -247,11 +247,23 @@ when torque was cut — so callers don't have to pair `stop` with `hold`.
 ### Failed Writes
 
 A command whose bus write fails while the actuator is handling it is refused
-with the reason the bus gave, and the actuator carries on to take the next one.
-That is `Stop`'s torque write, and every command that brings a passive joint
-back under power. A pubsub caller gets `{:error, reason}`, and a direct caller
-that asked for `reply_on_reject?` gets the rejection message. Either way the
-failure is logged.
+with a `BB.Error.Hardware.BusError`, and the actuator carries on to take the
+next one. That is `Stop`'s torque write, and every command that brings a
+passive joint back under power. A pubsub caller gets `{:error, reason}`, and a
+direct caller that asked for `reply_on_reject?` gets the rejection message.
+Either way the failure is logged.
+
+The error names the servo as its `address` and what failed as its
+`operation` — `{:write, :torque_enable}`, say, or `{:read, :present_position}`
+when a `hold` couldn't find out where the joint had come to rest — with the
+driver's own reason in `reason`:
+
+```elixir
+case BB.Actuator.stop(MyRobot.Robot, :shoulder_servo) do
+  :ok -> :ok
+  {:error, %BB.Error.Hardware.BusError{address: servo_id, reason: reason}} -> ...
+end
+```
 
 A refused `stop` means the joint may still be under power. If it has to be
 passive, disarm the robot.

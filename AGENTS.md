@@ -79,6 +79,12 @@ Bridge (GenServer) --reads/writes--> Controller --reads/writes--> Servo register
   are written and acknowledged *before* torque comes on, so a servo that has drifted while
   passive doesn't lunge for the goal it was chasing when torque was cut.
 
+  `{:write, ...}`, `{:write_raw, ...}` and `{:resume_servo, ...}` answer `:ok` or
+  `{:error, %BB.Error.Hardware.BusError{}}`, with the servo ID as `address` and the failed
+  register as `operation` (`{:write, register}`, or `{:read, :present_position}` when a resume
+  can't find where the joint has come to rest). The actuator's `init/1`, its refusals and the
+  bridge's `set_remote/3` all pass that error on as it is.
+
   Pending writes are `{param, value}` pairs grouped by param each tick, so one `sync_write`
   covers every servo that wanted that register. Values are in the units `Feetech.write/5` takes
   — except `goal_position`, which is raw encoder units because this driver puts motor zero at
@@ -97,7 +103,7 @@ Bridge (GenServer) --reads/writes--> Controller --reads/writes--> Servo register
   A bus write that fails while `handle_command/2` runs — `Stop`'s `torque_enable` write, or the
   controller's `{:resume_servo, ...}` for any command to a passive joint — is refused with
   `{:reply, {:error, reason}, state}` and logged, and the actuator keeps running. `reason` is
-  what the bus or the resume path returned, not a `BB.Error`. Writes the controller makes on
+  the `BB.Error.Hardware.BusError` the controller built. Writes the controller makes on
   its tick, and the expiry and trajectory timers in `handle_info/2`, have no caller to refuse:
   the tick drops the result, and the timers stop the actuator so `init/1` starts it afresh.
 

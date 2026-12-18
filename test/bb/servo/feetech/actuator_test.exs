@@ -9,6 +9,7 @@ defmodule BB.Servo.Feetech.ActuatorTest do
   import BB.Unit
 
   alias BB.Actuator.MotorProfile
+  alias BB.Error.Hardware.BusError
   alias BB.Message
   alias BB.Message.Actuator.Command
   alias BB.Servo.Feetech.Actuator
@@ -1387,13 +1388,14 @@ defmodule BB.Servo.Feetech.ActuatorTest do
     test "refuses a stop, still abandoning the pending goal", context do
       %{state: state, servo_table: servo_table} = armed_state(context)
       :ets.update_element(servo_table, 1, [{10, [goal_position: 3000]}])
+      error = write_failure(:torque_enable)
 
       BB.Process
       |> expect(:call, fn TestRobot, :feetech, {:write, 1, :torque_enable, false} ->
-        {:error, :timeout}
+        {:error, error}
       end)
 
-      assert {:reply, {:error, :timeout}, _state} =
+      assert {:reply, {:error, ^error}, _state} =
                Actuator.handle_command(%Message{payload: %Command.Stop{}}, state)
 
       assert pending_writes(servo_table) == nil
@@ -1401,10 +1403,10 @@ defmodule BB.Servo.Feetech.ActuatorTest do
 
     test "refuses a position that can't resume the joint, without reporting motion", context do
       %{state: state} = passive_state(context)
-      fail_resume()
+      error = fail_resume()
       report_begin_motion()
 
-      assert {:reply, {:error, :timeout}, refused} =
+      assert {:reply, {:error, ^error}, refused} =
                Actuator.handle_command(%Message{payload: %Command.Position{position: 0.5}}, state)
 
       assert refused.current_motor_angle == state.current_motor_angle
@@ -1413,7 +1415,7 @@ defmodule BB.Servo.Feetech.ActuatorTest do
 
     test "refuses a trajectory whose first leg can't resume the joint", context do
       %{state: state} = passive_state(context)
-      fail_resume()
+      error = fail_resume()
       report_begin_motion()
 
       cmd = %Command.Trajectory{
@@ -1423,7 +1425,7 @@ defmodule BB.Servo.Feetech.ActuatorTest do
         ]
       }
 
-      assert {:reply, {:error, :timeout}, refused} =
+      assert {:reply, {:error, ^error}, refused} =
                Actuator.handle_command(%Message{payload: cmd}, state)
 
       assert is_nil(refused.trajectory)
@@ -1433,38 +1435,39 @@ defmodule BB.Servo.Feetech.ActuatorTest do
 
     test "refuses a hold that can't resume the joint", context do
       %{state: state} = passive_state(context)
-      fail_resume()
+      error = fail_resume()
 
-      assert {:reply, {:error, :timeout}, _state} =
+      assert {:reply, {:error, ^error}, _state} =
                Actuator.handle_command(%Message{payload: %Command.Hold{}}, state)
     end
 
     test "refuses a velocity that can't resume the joint", context do
       %{state: state} = passive_state(context)
-      fail_resume()
+      error = fail_resume()
 
-      assert {:reply, {:error, :timeout}, _state} =
+      assert {:reply, {:error, ^error}, _state} =
                Actuator.handle_command(%Message{payload: %Command.Velocity{velocity: 0.5}}, state)
     end
 
     test "refuses an effort that can't resume the joint", context do
       %{state: state} = passive_state(context)
-      fail_resume()
+      error = fail_resume()
 
-      assert {:reply, {:error, :timeout}, _state} =
+      assert {:reply, {:error, ^error}, _state} =
                Actuator.handle_command(%Message{payload: %Command.Effort{effort: 0.5}}, state)
     end
 
     test "stops the actuator when an expiry's write fails, having no one to refuse", context do
       %{state: state} = armed_state(context)
       state = %{state | expiry_action: :stop, expiry_timer: timer = make_ref()}
+      error = write_failure(:torque_enable)
 
       BB.Process
       |> expect(:call, fn TestRobot, :feetech, {:write, 1, :torque_enable, false} ->
-        {:error, :timeout}
+        {:error, error}
       end)
 
-      assert {:stop, :timeout, _state} = Actuator.handle_info({:expire_command, timer}, state)
+      assert {:stop, ^error, _state} = Actuator.handle_info({:expire_command, timer}, state)
     end
   end
 
@@ -1561,8 +1564,16 @@ defmodule BB.Servo.Feetech.ActuatorTest do
   end
 
   defp fail_resume do
+    error = write_failure(:torque_enable)
+
     BB.Process
-    |> stub(:call, fn TestRobot, :feetech, {:resume_servo, 1, _writes} -> {:error, :timeout} end)
+    |> stub(:call, fn TestRobot, :feetech, {:resume_servo, 1, _writes} -> {:error, error} end)
+
+    error
+  end
+
+  defp write_failure(register) do
+    %BusError{bus: "/dev/ttyUSB0", address: 1, operation: {:write, register}, reason: :timeout}
   end
 
   defp report_begin_motion do

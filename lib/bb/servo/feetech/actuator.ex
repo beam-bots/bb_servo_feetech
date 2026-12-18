@@ -97,9 +97,10 @@ defmodule BB.Servo.Feetech.Actuator do
 
   ## Failed writes
 
-  A command whose bus write fails while it is being handled is refused with the
-  error the bus reported, and the actuator carries on. That covers `Stop`'s
-  torque write, and every command that brings a passive joint back under power.
+  A command whose bus write fails while it is being handled is refused with a
+  `BB.Error.Hardware.BusError` naming the servo, the register and the driver's
+  reason, and the actuator carries on. That covers `Stop`'s torque write, and
+  every command that brings a passive joint back under power.
   A `delivery: :pubsub` caller gets `{:error, reason}`, and a `delivery: :direct`
   caller that asked for `reply_on_reject?` gets
   `{:bb, :command_rejected, actuator, command_id, reason}`. The failure is
@@ -530,17 +531,8 @@ defmodule BB.Servo.Feetech.Actuator do
     BBProcess.call(state.bb.robot, state.controller, {:read, state.servo_id, param})
   end
 
-  defp write_param(state, param, value) do
-    case BBProcess.call(
-           state.bb.robot,
-           state.controller,
-           {:write, state.servo_id, param, value}
-         ) do
-      :ok -> :ok
-      {:ok, _} -> :ok
-      {:error, _} = error -> error
-    end
-  end
+  defp write_param(state, param, value),
+    do: BBProcess.call(state.bb.robot, state.controller, {:write, state.servo_id, param, value})
 
   # `acceleration` bounds how fast the servo changes speed, in both modes. It
   # lives in SRAM and sticks, so it goes on once at startup rather than riding

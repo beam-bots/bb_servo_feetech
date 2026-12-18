@@ -10,6 +10,8 @@ defmodule BB.Servo.Feetech.ActuatorRefusalTest do
   use ExUnit.Case, async: false
   use Mimic
 
+  alias BB.Error.Hardware.BusError
+
   @moduletag :capture_log
 
   setup :set_mimic_global
@@ -51,7 +53,10 @@ defmodule BB.Servo.Feetech.ActuatorRefusalTest do
     end
 
     test "is refused to a pubsub caller", context do
-      assert {:error, :timeout} = BB.Actuator.stop(SingleServoRobot, :servo, delivery: :pubsub)
+      assert {:error,
+              %BusError{address: 1, operation: {:write, :torque_enable}, reason: :timeout}} =
+               BB.Actuator.stop(SingleServoRobot, :servo, delivery: :pubsub)
+
       assert_still_running(context)
     end
 
@@ -65,7 +70,9 @@ defmodule BB.Servo.Feetech.ActuatorRefusalTest do
           reply_on_reject?: true
         )
 
-      assert_receive {:bb, :command_rejected, :servo, ^ref, :timeout}
+      assert_receive {:bb, :command_rejected, :servo, ^ref,
+                      %BusError{operation: {:write, :torque_enable}, reason: :timeout}}
+
       assert_still_running(context)
     end
   end
@@ -77,7 +84,8 @@ defmodule BB.Servo.Feetech.ActuatorRefusalTest do
     end
 
     test "is refused to a pubsub caller", context do
-      assert {:error, {:servo, 1, :torque_enable, :timeout}} =
+      assert {:error,
+              %BusError{address: 1, operation: {:write, :torque_enable}, reason: :timeout}} =
                BB.Actuator.set_position(SingleServoRobot, :servo, 0.5)
 
       assert_still_running(context)
@@ -93,7 +101,9 @@ defmodule BB.Servo.Feetech.ActuatorRefusalTest do
           reply_on_reject?: true
         )
 
-      assert_receive {:bb, :command_rejected, :servo, ^ref, {:servo, 1, :torque_enable, :timeout}}
+      assert_receive {:bb, :command_rejected, :servo, ^ref,
+                      %BusError{operation: {:write, :torque_enable}, reason: :timeout}}
+
       assert_still_running(context)
     end
 
