@@ -189,18 +189,31 @@ case BB.Actuator.set_position(MyRobot.Robot, :shoulder_servo, 0.5, timeout: 1000
 end
 ```
 
-`reason` is a `BB.Error` struct — `BB.Error.State.NotArmed` for a robot that
-isn't armed, `BB.Error.State.UnsupportedCommand` for a command this actuator's
-`mode` doesn't admit.
+The framework's refusals are `BB.Error` structs — `BB.Error.State.NotArmed` for
+a robot that isn't armed, `BB.Error.State.UnsupportedCommand` for a command this
+actuator's `mode` doesn't admit. A command whose bus write fails is refused with
+the reason the bus gave (see [Failed Writes](#failed-writes)).
 
 ### Direct Delivery (for time-critical control)
 
 The command is cast straight to the actuator, publishing nothing. Lower latency,
-but it always returns `:ok` — a refusal reaches only the log and the
-`[:bb, :actuator, :rejected]` telemetry event:
+but it always returns `:ok`. A caller that wants to hear about a refusal passes
+`reply_on_reject?: true`, and gets `{:bb, :command_rejected, actuator,
+command_id, reason}` back:
 
 ```elixir
 BB.Actuator.set_position(MyRobot.Robot, :shoulder_servo, 0.5, delivery: :direct)
+
+# In a control loop that wants to know
+BB.Actuator.set_position(MyRobot.Robot, :shoulder_servo, 0.5,
+  delivery: :direct,
+  command_id: make_ref(),
+  reply_on_reject?: true
+)
+
+def handle_info({:bb, :command_rejected, :shoulder_servo, _command_id, reason}, state) do
+  # ...
+end
 ```
 
 ### Stopping, Holding, and Other Modes
@@ -230,6 +243,21 @@ Making the hardware safe is `MyRobot.Robot.disarm()`, which is robot-wide.
 A joint left passive by a `Stop` comes back under power on the next motion
 command, at the position it came to rest rather than the goal it was chasing
 when torque was cut — so callers don't have to pair `stop` with `hold`.
+
+### Failed Writes
+
+A command whose bus write fails while the actuator is handling it is refused
+with the reason the bus gave, and the actuator carries on to take the next one.
+That is `Stop`'s torque write, and every command that brings a passive joint
+back under power. A pubsub caller gets `{:error, reason}`, and a direct caller
+that asked for `reply_on_reject?` gets the rejection message. Either way the
+failure is logged.
+
+A refused `stop` means the joint may still be under power. If it has to be
+passive, disarm the robot.
+
+A powered servo's goal is written by the controller on its next tick, after the
+command has been accepted, so a failure there doesn't reach the caller.
 
 ### Effort is a Ceiling, Not a Goal
 

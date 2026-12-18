@@ -95,6 +95,26 @@ defmodule BB.Servo.Feetech.Actuator do
   None of this is the safety path: making the hardware safe is `disarm/1`, which
   is robot-wide and leaves the robot unable to move until it is armed again.
 
+  ## Failed writes
+
+  A command whose bus write fails while it is being handled is refused with the
+  error the bus reported, and the actuator carries on. That covers `Stop`'s
+  torque write, and every command that brings a passive joint back under power.
+  A `delivery: :pubsub` caller gets `{:error, reason}`, and a `delivery: :direct`
+  caller that asked for `reply_on_reject?` gets
+  `{:bb, :command_rejected, actuator, command_id, reason}`. The failure is
+  logged either way.
+
+  A refused `Stop` leaves the joint under power as far as anyone can tell, so a
+  caller that needs it passive should act on the error — `disarm/1` is the way
+  to be certain.
+
+  A powered servo's goal is written by the controller on its next tick, after
+  the command has been accepted, so a failure there is not reported to the
+  caller. Nor is a failure when a `duration` runs out or a trajectory moves to
+  its next waypoint, which have no caller to tell; the actuator stops instead,
+  and its restart sets the servo up again from scratch.
+
   ## Position feedback
 
   These servos answer position queries, so a joint driven by one needs no
@@ -206,6 +226,8 @@ defmodule BB.Servo.Feetech.Actuator do
   alias BB.Process, as: BBProcess
   alias BB.Robot.Units
   alias BB.Servo.Feetech.Model
+
+  require Logger
 
   defmodule State do
     @moduledoc false
@@ -631,7 +653,9 @@ defmodule BB.Servo.Feetech.Actuator do
   # unsupported would refuse a stop rather than perform one.
   #
   # The pending goal goes first, so a resume can't act on a target the caller
-  # has abandoned, and so it isn't written to a servo on its way to limp.
+  # has abandoned, and so it isn't written to a servo on its way to limp. It
+  # stays abandoned if the torque write then fails, and the `Stop` is refused:
+  # the joint may still be under power, and the caller has to know that.
   #
   # This is not the safety path: making hardware safe is `disarm/1`.
   def handle_command(%Message{payload: %Command.Stop{}}, state) do
@@ -646,16 +670,13 @@ defmodule BB.Servo.Feetech.Actuator do
   # velocity mode there is no position to return to — holding is commanding a
   # standstill, which a powered servo resists being moved from.
   def handle_command(%Message{payload: %Command.Hold{}}, state) do
-    state
-    |> cancel_expiry()
-    |> cancel_trajectory()
-    |> do_hold()
+    state = cancel_trajectory(cancel_expiry(state))
+    reply(state, hold(state))
   end
 
   def handle_command(%Message{payload: %Command.Velocity{} = cmd}, state) do
-    state
-    |> schedule_expiry(cmd.duration)
-    |> apply_and_reply([{:goal_speed, clamp_speed(cmd.velocity, state)}])
+    state = schedule_expiry(state, cmd.duration)
+    reply(state, apply_write(state, [{:goal_speed, clamp_speed(cmd.velocity, state)}]))
   end
 
   # There is no torque goal on these servos. `torque_limit` is a ceiling on what
@@ -689,8 +710,8 @@ defmodule BB.Servo.Feetech.Actuator do
     state = %{state | expiry_timer: nil}
 
     case state.expiry_action do
-      :stop -> reply(state, stop_driving(state))
-      :hold -> do_hold(state)
+      :stop -> stop_on_failure(state, stop_driving(state))
+      :hold -> stop_on_failure(state, hold(state))
     end
   end
 
@@ -708,11 +729,11 @@ defmodule BB.Servo.Feetech.Actuator do
   # told, so there is nothing to write. The `:present_position` sentinel is only
   # meaningful on the resume path, where the controller resolves it against the
   # bus — writing it as a goal would be a write to a read-only register.
-  defp do_hold(state) do
+  defp hold(state) do
     cond do
-      not torque_enabled?(state) -> reply(state, resume(state, hold_write(state)))
-      state.mode == :velocity -> apply_and_reply(state, hold_write(state))
-      true -> {:noreply, state}
+      not torque_enabled?(state) -> resume(state, hold_write(state))
+      state.mode == :velocity -> apply_write(state, hold_write(state))
+      true -> :ok
     end
   end
 
@@ -732,11 +753,26 @@ defmodule BB.Servo.Feetech.Actuator do
     end
   end
 
-  defp apply_and_reply(state, pending_writes),
-    do: reply(state, apply_write(state, pending_writes))
-
+  # A write that fails while a command is being handled is a refusal: the
+  # caller hears about it, and the actuator carries on to take the next one.
+  # Logged as well, because a `:broadcast` command has nobody to tell.
   defp reply(state, :ok), do: {:noreply, state}
-  defp reply(state, {:error, reason}), do: {:stop, reason, state}
+
+  defp reply(state, {:error, reason}) do
+    Logger.warning(
+      "Feetech actuator #{inspect(state.bb.path)} could not write to servo " <>
+        "#{state.servo_id}: #{inspect(reason)}"
+    )
+
+    {:reply, {:error, reason}, state}
+  end
+
+  # An expiring command or a trajectory's next leg has no caller waiting, so a
+  # failed write there has no one to refuse. Stopping lets `init/1` cut torque
+  # and set the servo up again rather than carrying on with it in an unknown
+  # state.
+  defp stop_on_failure(state, :ok), do: {:noreply, state}
+  defp stop_on_failure(state, {:error, reason}), do: {:stop, reason, state}
 
   # Re-enabling torque without a fresh goal makes the servo lunge for whatever
   # it was chasing before, so a resume always carries one. An `Effort` ceiling
@@ -812,8 +848,8 @@ defmodule BB.Servo.Feetech.Actuator do
         publish_begin_motion(cmd, clamped_motor_angle, goal_speed, state)
         {:noreply, moved}
 
-      {:error, reason} ->
-        {:stop, reason, state}
+      {:error, _reason} = error ->
+        reply(state, error)
     end
   end
 
@@ -927,9 +963,14 @@ defmodule BB.Servo.Feetech.Actuator do
       ]
       |> maybe_add_opt(:command_id, cmd.command_id)
 
-    BB.Actuator.publish_begin_motion(state.bb.robot, state.bb.path, message_opts)
+    case execute_and_schedule(trajectory, %{state | trajectory: trajectory}) do
+      {:ok, running} ->
+        BB.Actuator.publish_begin_motion(state.bb.robot, state.bb.path, message_opts)
+        {:noreply, running}
 
-    execute_and_schedule(trajectory, %{state | trajectory: trajectory})
+      {:error, _reason} = error ->
+        reply(state, error)
+    end
   end
 
   defp advance_trajectory(%{trajectory: nil} = state), do: {:noreply, state}
@@ -941,13 +982,13 @@ defmodule BB.Servo.Feetech.Actuator do
       handle_trajectory_end(trajectory, state)
     else
       trajectory = %{trajectory | index: next_index}
-      execute_and_schedule(trajectory, %{state | trajectory: trajectory})
+      continue_trajectory(trajectory, %{state | trajectory: trajectory})
     end
   end
 
   defp handle_trajectory_end(%{repeat: :forever} = trajectory, state) do
     trajectory = %{trajectory | index: 0, started_at: System.monotonic_time(:millisecond)}
-    execute_and_schedule(trajectory, %{state | trajectory: trajectory})
+    continue_trajectory(trajectory, %{state | trajectory: trajectory})
   end
 
   defp handle_trajectory_end(%{repeat: n} = trajectory, state) when n > 1 do
@@ -958,11 +999,18 @@ defmodule BB.Servo.Feetech.Actuator do
         started_at: System.monotonic_time(:millisecond)
     }
 
-    execute_and_schedule(trajectory, %{state | trajectory: trajectory})
+    continue_trajectory(trajectory, %{state | trajectory: trajectory})
   end
 
   defp handle_trajectory_end(_trajectory, state) do
     {:noreply, %{state | trajectory: nil, trajectory_timer: nil}}
+  end
+
+  defp continue_trajectory(trajectory, state) do
+    case execute_and_schedule(trajectory, state) do
+      {:ok, running} -> {:noreply, running}
+      {:error, _reason} = error -> stop_on_failure(state, error)
+    end
   end
 
   defp execute_and_schedule(trajectory, state) do
@@ -973,9 +1021,8 @@ defmodule BB.Servo.Feetech.Actuator do
     goal_speed =
       travel_speed(waypoint[:velocity], leg_duration_ms(trajectory, waypoint), distance, state)
 
-    case move_to(clamped_motor_angle, goal_speed, state) do
-      {:ok, moved} -> {:noreply, schedule_next_waypoint(trajectory, waypoint, moved)}
-      {:error, reason} -> {:stop, reason, state}
+    with {:ok, moved} <- move_to(clamped_motor_angle, goal_speed, state) do
+      {:ok, schedule_next_waypoint(trajectory, waypoint, moved)}
     end
   end
 

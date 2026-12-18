@@ -88,11 +88,18 @@ Bridge (GenServer) --reads/writes--> Controller --reads/writes--> Servo register
   (radians), converts to servo position (0-4095), writes `goal_position`/`goal_speed` to the
   controller's ETS command table, and publishes `BB.Message.Actuator.BeginMotion` messages.
   Position commands arrive via `BB.Actuator.set_position/4`, which publishes for observers
-  and delivers by a call (`:ok | {:error, %BB.Error{}}`), or under `delivery: :direct` casts
-  and always answers `:ok`.
+  and delivers by a call (`:ok | {:error, reason}`), or under `delivery: :direct` casts
+  and always answers `:ok` (a `reply_on_reject?` caller gets `{:bb, :command_rejected, ...}`).
 
   Both arrive at `handle_command/2`; `BB.Actuator.Server` checks arm state and applies
   the joint's transmission before the driver sees them.
+
+  A bus write that fails while `handle_command/2` runs — `Stop`'s `torque_enable` write, or the
+  controller's `{:resume_servo, ...}` for any command to a passive joint — is refused with
+  `{:reply, {:error, reason}, state}` and logged, and the actuator keeps running. `reason` is
+  what the bus or the resume path returned, not a `BB.Error`. Writes the controller makes on
+  its tick, and the expiry and trajectory timers in `handle_info/2`, have no caller to refuse:
+  the tick drops the result, and the timers stop the actuator so `init/1` starts it afresh.
 
   It also handles `Command.Stop` (cut torque, joint goes passive) and `Command.Hold` (re-apply
   torque where the joint is now resting; a no-op if it never went passive). Any command to a
@@ -171,8 +178,10 @@ Send commands using the `BB.Actuator` module:
 :ok = BB.Actuator.set_position(MyRobot, [:base, :shoulder, :servo], 0.5)
 
 # Direct delivery (fire-and-forget, lower latency). Always `:ok` — a refusal
-# reaches only the log and `[:bb, :actuator, :rejected]` telemetry.
+# comes back as `{:bb, :command_rejected, ...}` only to a caller that asks.
 BB.Actuator.set_position(MyRobot, :servo, 0.5, delivery: :direct)
+BB.Actuator.set_position(MyRobot, :servo, 0.5,
+  delivery: :direct, command_id: make_ref(), reply_on_reject?: true)
 
 # Go passive — the joint can be backdriven by hand, and will sag under load
 BB.Actuator.stop(MyRobot, :servo)
@@ -234,7 +243,9 @@ end
 ### Testing
 
 Tests use Mimic to mock `BB`, `BB.Process`, `BB.Robot`, and `Feetech`. Test support modules are
-in `test/support/`.
+in `test/support/`. `SingleServoRobot` runs the real controller and actuator under `bb` with
+`Feetech` stubbed globally, for behaviour that only shows through `BB.Actuator.Server` — what a
+caller is told, and whether the actuator survives.
 
 ## Dependencies
 
