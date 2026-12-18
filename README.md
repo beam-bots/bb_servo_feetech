@@ -70,7 +70,7 @@ end
 
 - USB-to-TTL serial adapter compatible with Feetech servos
 - Feetech STS/SCS series servos
-- BB framework (`~> 0.37`)
+- BB framework (`~> 0.39`)
 
 ## Usage
 
